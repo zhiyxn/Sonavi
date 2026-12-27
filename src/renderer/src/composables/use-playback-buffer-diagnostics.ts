@@ -54,6 +54,7 @@ export class PlaybackBufferDiagnosticsController {
 }
 
 export function usePlaybackBufferDiagnostics(): void {
+  if (typeof window !== 'undefined' && window.sonavi?.nativePlayer) return
   const player = usePlayerStore()
   const controller = new PlaybackBufferDiagnosticsController(reportPlaybackBuffer)
 

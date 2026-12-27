@@ -95,6 +95,16 @@ export class PlaybackReportingController {
 export function usePlaybackReporting(): { errorMessage: Ref<string> } {
   const player = usePlayerStore()
   const errorMessage = ref('')
+  if (typeof window !== 'undefined' && window.sonavi?.nativePlayer) {
+    watch(
+      () => player.scrobbleError,
+      (message) => {
+        errorMessage.value = message
+      },
+      { immediate: true }
+    )
+    return { errorMessage }
+  }
   const controller = new PlaybackReportingController(reportPlayback, (message) => {
     errorMessage.value = message
   })

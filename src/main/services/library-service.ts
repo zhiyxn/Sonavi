@@ -344,9 +344,9 @@ export class LibraryService {
           artists: result.artists.map((artist) => this.withArtistCover(request.sessionId, artist)),
           albums: result.albums.map((album) => this.withAlbumCover(request.sessionId, album)),
           tracks: result.tracks.map((track) => this.withTrackHandles(request.sessionId, track)),
-          artistNextOffset: request.artistOffset + request.artistCount,
-          albumNextOffset: request.albumOffset + request.albumCount,
-          trackNextOffset: request.trackOffset + request.trackCount,
+          artistNextOffset: request.artistOffset + result.artists.length,
+          albumNextOffset: request.albumOffset + result.albums.length,
+          trackNextOffset: request.trackOffset + result.tracks.length,
           artistHasMore: request.artistCount > 0 && result.artists.length === request.artistCount,
           albumHasMore: request.albumCount > 0 && result.albums.length === request.albumCount,
           trackHasMore: request.trackCount > 0 && result.tracks.length === request.trackCount

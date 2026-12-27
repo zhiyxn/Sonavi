@@ -1,0 +1,653 @@
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use reqwest::Client;
+use symphonia::core::io::MediaSource;
+use tokio::runtime::Handle;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+use crate::diagnostics::{DiagnosticRecordInput, NetworkDiagnosticRecorder};
+use crate::models::ProxyMode;
+
+const CHUNK_SIZE: usize = 128 * 1024; // 128 KiB
+const PINNED_HEADER_CHUNKS: u64 = 2; // First 256 KiB always kept for container headers/seek tables
+const MAX_CACHED_CHUNKS: usize = 24; // ~3 MiB sliding window — never buffers whole track!
+const FORWARD_SKIP_THRESHOLD: u64 = 256 * 1024;
+const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+enum StreamMsg {
+    Chunk(Vec<u8>),
+    Eof,
+    Error(String),
+}
+
+struct ActiveHttpStream {
+    rx: Mutex<mpsc::Receiver<StreamMsg>>,
+    cancel: CancellationToken,
+    stream_pos: u64,
+    pending: Vec<u8>,
+    pending_offset: usize,
+    eof: bool,
+}
+
+impl ActiveHttpStream {
+    fn close(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for ActiveHttpStream {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub struct BoundedRangeStream {
+    client: Client,
+    url: Url,
+    rt: Handle,
+    parent_cancel: CancellationToken,
+    diagnostics: Arc<NetworkDiagnosticRecorder>,
+    proxy_mode: ProxyMode,
+    stage: String,
+    is_transcode: bool,
+    accept_ranges: bool,
+    content_length: Option<u64>,
+    content_type: Option<String>,
+    pos: u64,
+    header_chunks: HashMap<u64, Vec<u8>>,
+    lru_chunks: HashMap<u64, Vec<u8>>,
+    lru_order: VecDeque<u64>,
+    active: Option<ActiveHttpStream>,
+    buffering_flag: Arc<AtomicBool>,
+}
+
+impl BoundedRangeStream {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        client: Client,
+        url: Url,
+        rt: Handle,
+        parent_cancel: CancellationToken,
+        diagnostics: Arc<NetworkDiagnosticRecorder>,
+        proxy_mode: ProxyMode,
+        is_transcode: bool,
+        buffering_flag: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let stage = if is_transcode {
+            "audio-transcode".to_string()
+        } else {
+            "audio-original".to_string()
+        };
+
+        let mut stream = Self {
+            client,
+            url,
+            rt,
+            parent_cancel,
+            diagnostics,
+            proxy_mode,
+            stage,
+            is_transcode,
+            accept_ranges: !is_transcode,
+            content_length: None,
+            content_type: None,
+            pos: 0,
+            header_chunks: HashMap::new(),
+            lru_chunks: HashMap::new(),
+            lru_order: VecDeque::new(),
+            active: None,
+            buffering_flag,
+        };
+
+        stream.open_at(0, true)?;
+        Ok(stream)
+    }
+
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+
+    fn open_at(&mut self, offset: u64, initial: bool) -> io::Result<()> {
+        if let Some(old) = self.active.take() {
+            old.close();
+        }
+        if self.parent_cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stream cancelled"));
+        }
+
+        let child_cancel = self.parent_cancel.child_token();
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let use_range = !self.is_transcode && (offset > 0 || initial);
+        let diagnostics = self.diagnostics.clone();
+        let proxy_mode = self.proxy_mode;
+        let stage = self.stage.clone();
+        let started = Instant::now();
+
+        let open_result = self.rt.block_on(async {
+            let mut req = client.get(url);
+            if use_range {
+                req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+            }
+            let send_fut = req.send();
+            let resp = tokio::select! {
+                _ = child_cancel.cancelled() => {
+                    return Err(("cancelled", "音频流已取消。".to_string(), None, None));
+                }
+                res = tokio::time::timeout(STREAM_OPEN_TIMEOUT, send_fut) => {
+                    match res {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(err)) => {
+                            let lower = err.to_string().to_ascii_lowercase();
+                            let cat = if err.is_timeout() {
+                                "timeout"
+                            } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") {
+                                "certificate"
+                            } else {
+                                "network"
+                            };
+                            return Err((cat, err.to_string(), None, None));
+                        }
+                        Err(_) => {
+                            return Err(("timeout", "音频流响应超时。".to_string(), None, None));
+                        }
+                    }
+                }
+            };
+
+            let status = resp.status().as_u16();
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let content_range = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let accept_ranges_hdr = resp
+                .headers()
+                .get(reqwest::header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_ascii_lowercase().contains("bytes"))
+                .unwrap_or(false);
+            let content_length_hdr = resp.content_length();
+
+            if (300..400).contains(&status) {
+                return Err((
+                    "http-status",
+                    "音频流重定向被拒绝。".to_string(),
+                    Some(status),
+                    content_type,
+                ));
+            }
+            if status != 200 && status != 206 {
+                let cat = match status {
+                    401 => "http-authentication",
+                    403 => "http-forbidden",
+                    _ => "http-status",
+                };
+                return Err((
+                    cat,
+                    format!("音频流返回 HTTP {status}"),
+                    Some(status),
+                    content_type,
+                ));
+            }
+
+            let ct_lower = content_type
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let valid_media = ct_lower.starts_with("audio/")
+                || ct_lower.starts_with("application/octet-stream")
+                || ct_lower.starts_with("video/mp4")
+                || ct_lower.is_empty();
+            if !valid_media {
+                return Err((
+                    "unexpected-content",
+                    "服务器返回了非音频媒体类型。".to_string(),
+                    Some(status),
+                    content_type,
+                ));
+            }
+
+            let total_len = content_range
+                .as_deref()
+                .and_then(parse_total_from_content_range)
+                .or_else(|| {
+                    if status == 200 {
+                        content_length_hdr
+                    } else {
+                        None
+                    }
+                });
+            let actual_start = if status == 206 { offset } else { 0 };
+            let supports_ranges = status == 206 || accept_ranges_hdr;
+
+            Ok((resp, status, content_type, total_len, actual_start, supports_ranges))
+        });
+
+        let (resp, status, content_type, total_len, actual_start, supports_ranges) = match open_result
+        {
+            Ok(tuple) => tuple,
+            Err((cat, msg, status, ct)) => {
+                diagnostics.record(DiagnosticRecordInput {
+                    stage,
+                    proxy_mode,
+                    operation: Some("stream".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status,
+                    content_type: ct,
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: cat.to_string(),
+                    error_name: Some("AudioStreamError".to_string()),
+                    error_detail: Some(msg.clone()),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                let kind = if cat == "cancelled" {
+                    io::ErrorKind::Interrupted
+                } else {
+                    io::ErrorKind::Other
+                };
+                return Err(io::Error::new(kind, msg));
+            }
+        };
+
+        if initial {
+            self.content_type = content_type.clone();
+            self.content_length = total_len;
+            self.accept_ranges = !self.is_transcode && supports_ranges;
+        } else if self.content_length.is_none() {
+            self.content_length = total_len;
+        }
+
+        // Bounded sync channel (16 chunks * ~64KB = ~1MB max in flight) for backpressure
+        let (tx, rx) = mpsc::sync_channel::<StreamMsg>(16);
+        let pump_cancel = child_cancel.clone();
+        let pump_diag = diagnostics.clone();
+        let pump_stage = stage.clone();
+        let pump_ct = content_type.clone();
+
+        self.rt.spawn(async move {
+            use futures_util::StreamExt;
+            let mut body = resp.bytes_stream();
+            let mut total_bytes: u64 = 0;
+            loop {
+                tokio::select! {
+                    _ = pump_cancel.cancelled() => {
+                        pump_diag.record(DiagnosticRecordInput {
+                            stage: pump_stage,
+                            proxy_mode,
+                            operation: Some("stream".to_string()),
+                            request_context: None,
+                            attempt: None,
+                            event: None,
+                            status: Some(status),
+                            content_type: pump_ct,
+                            response_headers_ms: None,
+                            response_bytes: Some(total_bytes),
+                            queue_ms: None,
+                            upstream_ms: None,
+                            error_category: "cancelled".to_string(),
+                            error_name: None,
+                            error_detail: None,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                        });
+                        return;
+                    }
+                    next = body.next() => {
+                        match next {
+                            Some(Ok(bytes)) => {
+                                total_bytes += bytes.len() as u64;
+                                if tx.send(StreamMsg::Chunk(bytes.to_vec())).is_err() {
+                                    return;
+                                }
+                            }
+                            Some(Err(err)) => {
+                                let msg = err.to_string();
+                                pump_diag.record(DiagnosticRecordInput {
+                                    stage: pump_stage,
+                                    proxy_mode,
+                                    operation: Some("stream".to_string()),
+                                    request_context: None,
+                                    attempt: None,
+                                    event: None,
+                                    status: Some(status),
+                                    content_type: pump_ct,
+                                    response_headers_ms: None,
+                                    response_bytes: Some(total_bytes),
+                                    queue_ms: None,
+                                    upstream_ms: None,
+                                    error_category: "broken-stream".to_string(),
+                                    error_name: Some("StreamError".to_string()),
+                                    error_detail: Some(msg.clone()),
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                });
+                                let _ = tx.send(StreamMsg::Error(msg));
+                                return;
+                            }
+                            None => {
+                                pump_diag.record(DiagnosticRecordInput {
+                                    stage: pump_stage,
+                                    proxy_mode,
+                                    operation: Some("stream".to_string()),
+                                    request_context: None,
+                                    attempt: None,
+                                    event: None,
+                                    status: Some(status),
+                                    content_type: pump_ct,
+                                    response_headers_ms: None,
+                                    response_bytes: Some(total_bytes),
+                                    queue_ms: None,
+                                    upstream_ms: None,
+                                    error_category: "none".to_string(),
+                                    error_name: None,
+                                    error_detail: None,
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                });
+                                let _ = tx.send(StreamMsg::Eof);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        self.active = Some(ActiveHttpStream {
+            rx: Mutex::new(rx),
+            cancel: child_cancel,
+            stream_pos: actual_start,
+            pending: Vec::new(),
+            pending_offset: 0,
+            eof: false,
+        });
+
+        // If server ignored Range and returned 200 from 0 when we asked for offset > 0, skip forward
+        if actual_start < offset {
+            self.skip_active_to(offset)?;
+        }
+
+        Ok(())
+    }
+
+    fn get_cached_chunk(&mut self, idx: u64) -> Option<&[u8]> {
+        if let Some(chunk) = self.header_chunks.get(&idx) {
+            return Some(chunk.as_slice());
+        }
+        if self.lru_chunks.contains_key(&idx) {
+            if let Some(pos) = self.lru_order.iter().position(|&v| v == idx) {
+                self.lru_order.remove(pos);
+                self.lru_order.push_back(idx);
+            }
+            return self.lru_chunks.get(&idx).map(|v| v.as_slice());
+        }
+        None
+    }
+
+    fn insert_chunk(&mut self, idx: u64, data: Vec<u8>) {
+        if data.is_empty() {
+            return;
+        }
+        if idx < PINNED_HEADER_CHUNKS {
+            self.header_chunks.insert(idx, data);
+            return;
+        }
+        if !self.lru_chunks.contains_key(&idx) {
+            self.lru_order.push_back(idx);
+        }
+        self.lru_chunks.insert(idx, data);
+        while self.lru_chunks.len() > MAX_CACHED_CHUNKS {
+            if let Some(oldest) = self.lru_order.pop_front() {
+                self.lru_chunks.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn read_from_active(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(0);
+        };
+        if active.pending_offset < active.pending.len() {
+            let avail = &active.pending[active.pending_offset..];
+            let n = avail.len().min(dst.len());
+            dst[..n].copy_from_slice(&avail[..n]);
+            active.pending_offset += n;
+            active.stream_pos += n as u64;
+            return Ok(n);
+        }
+        if active.eof {
+            return Ok(0);
+        }
+
+        let wait_started = Instant::now();
+        loop {
+            if self.parent_cancel.is_cancelled() {
+                self.buffering_flag.store(false, Ordering::SeqCst);
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            match active.rx.lock().recv_timeout(Duration::from_millis(120)) {
+                Ok(StreamMsg::Chunk(bytes)) => {
+                    self.buffering_flag.store(false, Ordering::SeqCst);
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let n = bytes.len().min(dst.len());
+                    dst[..n].copy_from_slice(&bytes[..n]);
+                    if n < bytes.len() {
+                        active.pending = bytes;
+                        active.pending_offset = n;
+                    } else {
+                        active.pending.clear();
+                        active.pending_offset = 0;
+                    }
+                    active.stream_pos += n as u64;
+                    return Ok(n);
+                }
+                Ok(StreamMsg::Eof) => {
+                    self.buffering_flag.store(false, Ordering::SeqCst);
+                    active.eof = true;
+                    return Ok(0);
+                }
+                Ok(StreamMsg::Error(msg)) => {
+                    self.buffering_flag.store(false, Ordering::SeqCst);
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, msg));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if wait_started.elapsed() >= Duration::from_millis(300) {
+                        self.buffering_flag.store(true, Ordering::SeqCst);
+                    }
+                    if wait_started.elapsed() >= CHUNK_READ_TIMEOUT {
+                        self.buffering_flag.store(false, Ordering::SeqCst);
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "音频流缓冲超时。",
+                        ));
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.buffering_flag.store(false, Ordering::SeqCst);
+                    active.eof = true;
+                    return Ok(0);
+                }
+            }
+        }
+    }
+
+    fn skip_active_to(&mut self, target: u64) -> io::Result<()> {
+        let mut scratch = vec![0u8; 32 * 1024];
+        loop {
+            let cur = self.active.as_ref().map(|a| a.stream_pos).unwrap_or(target);
+            if cur >= target {
+                break;
+            }
+            let want = ((target - cur) as usize).min(scratch.len());
+            let n = self.read_from_active(&mut scratch[..want])?;
+            if n == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_chunk(&mut self, chunk_idx: u64) -> io::Result<()> {
+        let chunk_start = chunk_idx * CHUNK_SIZE as u64;
+        let active_pos = self.active.as_ref().map(|a| a.stream_pos);
+        let active_eof = self.active.as_ref().map(|a| a.eof).unwrap_or(true);
+
+        let needs_reopen = match active_pos {
+            Some(p) if !active_eof && p == chunk_start => false,
+            Some(p)
+                if !active_eof
+                    && p < chunk_start
+                    && (chunk_start - p) <= FORWARD_SKIP_THRESHOLD =>
+            {
+                self.skip_active_to(chunk_start)?;
+                false
+            }
+            _ => true,
+        };
+
+        if needs_reopen {
+            if !self.accept_ranges && chunk_start > 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "当前流不支持字节范围跳转。",
+                ));
+            }
+            self.open_at(chunk_start, false)?;
+        }
+
+        let mut buf = Vec::with_capacity(CHUNK_SIZE);
+        let mut tmp = vec![0u8; 32 * 1024];
+        while buf.len() < CHUNK_SIZE {
+            let want = (CHUNK_SIZE - buf.len()).min(tmp.len());
+            let n = self.read_from_active(&mut tmp[..want])?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        if !buf.is_empty() {
+            self.insert_chunk(chunk_idx, buf);
+        }
+        Ok(())
+    }
+}
+
+impl Read for BoundedRangeStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(len) = self.content_length {
+            if self.pos >= len {
+                return Ok(0);
+            }
+        }
+
+        if self.is_transcode {
+            // Sequential uncached read for transcode streams
+            let n = self.read_from_active(buf)?;
+            self.pos += n as u64;
+            return Ok(n);
+        }
+
+        let chunk_idx = self.pos / CHUNK_SIZE as u64;
+        let offset_in_chunk = (self.pos % CHUNK_SIZE as u64) as usize;
+
+        if self.get_cached_chunk(chunk_idx).is_none() {
+            self.fill_chunk(chunk_idx)?;
+        }
+
+        let Some(chunk) = self.get_cached_chunk(chunk_idx) else {
+            return Ok(0);
+        };
+        if offset_in_chunk >= chunk.len() {
+            return Ok(0);
+        }
+        let avail = &chunk[offset_in_chunk..];
+        let n = avail.len().min(buf.len());
+        buf[..n].copy_from_slice(&avail[..n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for BoundedRangeStream {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        if self.is_transcode || !self.accept_ranges {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "transcode stream does not support byte seek",
+            ));
+        }
+        let next: i64 = match style {
+            SeekFrom::Start(p) => p as i64,
+            SeekFrom::Current(delta) => (self.pos as i64) + delta,
+            SeekFrom::End(delta) => {
+                let len = self.content_length.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::Unsupported, "unknown content length")
+                })?;
+                (len as i64) + delta
+            }
+        };
+        if next < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "negative seek position",
+            ));
+        }
+        self.pos = next as u64;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for BoundedRangeStream {
+    fn is_seekable(&self) -> bool {
+        !self.is_transcode && self.accept_ranges && self.content_length.is_some()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.content_length
+    }
+}
+
+fn parse_total_from_content_range(header: &str) -> Option<u64> {
+    let (_, total_part) = header.split_once('/')?;
+    let trimmed = total_part.trim();
+    if trimmed == "*" {
+        return None;
+    }
+    trimmed.parse::<u64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_content_range_total() {
+        assert_eq!(
+            parse_total_from_content_range("bytes 0-1023/4096"),
+            Some(4096)
+        );
+        assert_eq!(parse_total_from_content_range("bytes 0-1023/*"), None);
+    }
+}

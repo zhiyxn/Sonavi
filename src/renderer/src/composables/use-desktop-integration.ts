@@ -105,6 +105,7 @@ export function useDesktopIntegration(options?: {
   const session = useSessionStore()
   const desktop = useDesktopStore()
   const queryClient = useQueryClient()
+  const isNativeBackend = typeof window !== 'undefined' && Boolean(window.sonavi?.nativePlayer)
   let commandCleanup: (() => void) | null = null
   let volumeSaveTimer: ReturnType<typeof setTimeout> | null = null
   let readySessionId: string | null = null
@@ -273,9 +274,11 @@ export function useDesktopIntegration(options?: {
 
   onMounted(async () => {
     await desktop.initialize()
-    player.setVolume(desktop.preferences.volume)
+    if (!isNativeBackend) {
+      player.setVolume(desktop.preferences.volume)
+      setMediaActionHandlers()
+    }
     applyTheme(desktop.preferences.theme)
-    setMediaActionHandlers()
     commandCleanup = window.sonavi.desktop.onCommand((command) => { void runCommand(command) })
     window.addEventListener('keydown', onKeyDown)
   })
@@ -296,20 +299,24 @@ export function useDesktopIntegration(options?: {
       queuePersistence.cancel()
       readySessionId = null
       if (!connected) return
-      const restored = await restorePausedQueue(connected.sessionId)
+      await player.hydrated
       if (session.connection?.sessionId !== connected.sessionId) return
-      if (restored && player.queue.length === 0) {
-        await player.restoreQueue(
-          restored.tracks,
-          restored.currentIndex,
-          {
-            sessionId: connected.sessionId,
-            serverId: connected.server.baseUrl,
-            accountId: connected.sessionId
-          },
-          restored.playbackOrder,
-          restored.repeatMode
-        )
+      if (player.queue.length === 0) {
+        const restored = await restorePausedQueue(connected.sessionId)
+        if (session.connection?.sessionId !== connected.sessionId) return
+        if (restored && player.queue.length === 0) {
+          await player.restoreQueue(
+            restored.tracks,
+            restored.currentIndex,
+            {
+              sessionId: connected.sessionId,
+              serverId: connected.server.baseUrl,
+              accountId: connected.sessionId
+            },
+            restored.playbackOrder,
+            restored.repeatMode
+          )
+        }
       }
       readySessionId = connected.sessionId
     }
@@ -325,6 +332,7 @@ export function useDesktopIntegration(options?: {
       player.duration
     ],
     () => {
+      if (isNativeBackend) return
       const track = player.track
       void updateDesktopPlaybackStatus({
         hasTrack: Boolean(track),
@@ -350,6 +358,7 @@ export function useDesktopIntegration(options?: {
       repeatMode: player.repeatMode
     }),
     (snapshot) => {
+      if (isNativeBackend) return
       if (!snapshot.sessionId || readySessionId !== snapshot.sessionId) return
       const currentIndex = Math.max(
         0,
@@ -386,13 +395,13 @@ export function useDesktopIntegration(options?: {
   )
 
   onBeforeUnmount(() => {
-    void flushPausedQueue()
+    if (!isNativeBackend) void flushPausedQueue()
     queuePersistence.cancel()
     if (volumeSaveTimer) clearTimeout(volumeSaveTimer)
     commandCleanup?.()
     window.removeEventListener('keydown', onKeyDown)
     mediaQuery.removeEventListener('change', onSystemThemeChanged)
-    clearMediaActionHandlers()
+    if (!isNativeBackend) clearMediaActionHandlers()
   })
 
   return { flushPausedQueue, refreshPlaybackQueue }

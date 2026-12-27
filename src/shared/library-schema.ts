@@ -42,9 +42,9 @@ export const SearchRequestSchema = z.object({
   artistOffset: z.number().int().min(0).max(10_000_000),
   albumOffset: z.number().int().min(0).max(10_000_000),
   trackOffset: z.number().int().min(0).max(10_000_000),
-  artistCount: z.number().int().min(0).max(50),
-  albumCount: z.number().int().min(0).max(50),
-  trackCount: z.number().int().min(0).max(50)
+  artistCount: z.number().int().min(0).max(500),
+  albumCount: z.number().int().min(0).max(500),
+  trackCount: z.number().int().min(0).max(500)
 }).refine(
   ({ artistCount, albumCount, trackCount }) => artistCount + albumCount + trackCount > 0,
   { message: '至少需要请求一种音乐库实体。' }
@@ -55,7 +55,9 @@ export const CancelSearchRequestSchema = z.object({
   requestId: RequestIdSchema
 }) satisfies z.ZodType<CancelSearchRequest>
 
-export const MediaUrlSchema = z.string().regex(/^sonavi-media:\/\/media\/[a-z0-9_-]+$/i)
+export const MediaUrlSchema = z
+  .string()
+  .regex(/^(?:sonavi-media:\/\/media\/|https?:\/\/sonavi-media\.localhost\/media\/)[a-z0-9_-]+$/i)
 
 export const AlbumSummarySchema = z.object({
   id: z.string().min(1),

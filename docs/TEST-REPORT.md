@@ -871,3 +871,50 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 
 - `git ls-remote` 回读 `main`、注释标签及标签解引用，确认均对应发布准备提交。`git diff --check` 通过。
 - 未验证：对应系统人工浏览器下载/跨版本安装/升级后数据恢复、真实服务完整验收、arm64 物理听音、正式签名与 macOS 公证。以上 CI 与附件证据不替代这些人工验证。
+
+## 轻量架构重构验证：Tauri v2 + Rust 原生音频引擎（分支 `refactor/tauri-rust`，2026-12-27）
+
+- 分支：`refactor/tauri-rust`（保留 `main` 分支 Electron `0.1.0-rc.8` 完整可回退）；架构决策记录见 `docs/DECISIONS.md` 的 D046。
+- 环境：macOS 13.7.8 Intel x64、Node.js v22.19.0（NVM）、npm 10.9.3、rustc 1.97.1、cargo 1.97.1、Tauri v2（`@tauri-apps/api@2.13.0` / `@tauri-apps/cli@2.13.1` / `tauri@2.13.1`）。
+
+### 命令与测试结果
+
+| 命令/操作 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.node.json`、`tsconfig.web.json`、`tsconfig.test.json` 三组全部通过 |
+| `npm test` | 通过 | 38 个测试文件全部通过（包含新增 `tests/unit/tauri-native-player.spec.ts` 原生后端状态水合与命令转发回归） |
+| `npm run build:renderer` | 通过 | Vite 7 独立构建 `dist-renderer/`，产物 560 kB JS / 67 kB CSS |
+| `cargo test --offline --manifest-path src-tauri/Cargo.toml --lib` | 通过 | 14 项 Rust 单元测试全部通过（凭据不落盘明文、URL 校验与 MD5 token、代理校验、脱敏诊断、AES-GCM 媒体句柄与会话撤销、音频重采样、原生队列状态机） |
+| `cargo test --offline --manifest-path src-tauri/Cargo.toml --test subsonic_and_audio_integration` | 通过 | 本地桌面环境实测：真实 HTTP `ping`/`getOpenSubsonicExtensions`/`getMusicFolders`/`getAlbumList2`、封面 LRU 磁盘缓存命中（二次读取上游请求 +0）、HTTP `Range: bytes=...` 分块流式 `seek` 与 `symphonia` 完整解码 44,100 帧合成 WAV |
+| `npx tauri build --bundles app -- --offline` | 通过 | 生成 `src-tauri/target/release/bundle/macos/Sonavi.app`（LTO + `opt-level="s"` + strip），Mach-O 64-bit x86_64、`com.sonavi.desktop`、`LSMinimumSystemVersion=13.0`、无多余隐私权限 |
+
+### 本机同环境体量与内存实测对比（macOS 13.7.8 Intel x64，启动 4 秒单次采样）
+
+| 指标 | Electron (`release/0.1.0-rc.7/mac/Sonavi.app`) | Tauri v2 + Rust (`src-tauri/target/release/bundle/macos/Sonavi.app`) | 变化 |
+| --- | ---: | ---: | ---: |
+| `.app` 应用包体积 | 249 MB | **8.74 MiB**（二进制 8.2 MiB） | **-96.5%（缩小 28.5 倍）** |
+| 前台打开窗口总 RSS | 354.3 MiB（主进程 139.0 + GPU 75.3 + Network 31.3 + Renderer 108.6） | **152.3 MiB**（Rust 主进程 57.2 + WebKit GPU/WebContent/Networking 共 95.1） | **-57.0%（减少 ~202 MiB）** |
+| 关窗后台播放机制 | 隐藏 BrowserWindow（Chromium 渲染进程必须常驻，仍占 ~350 MiB） | **销毁 WebView 窗口**，仅保留 Rust 主进程（播放/队列/Scrobble/托盘/系统媒体键） | WebKit 子进程随窗口关闭释放 |
+
+### 未验证项（按规则明确标记）
+
+- Windows 11 x64：实机编译、运行、Windows Credential Manager、WASAPI 音频输出、SMTC 媒体键、NSIS 安装器与内存采样（**未验证**，已新增 `.github/workflows/tauri-ci.yml` 三目标工作流）。
+- macOS 13+ Apple Silicon arm64：原生编译、运行、Keychain、CoreAudio 播放与 DMG 打包（**未验证**）。
+- 本机 macOS Intel 真实 Navidrome 服务器长时间播放（FLAC/MP3/AAC/M4A/Ogg、转码回退与 `transcodeOffset`）、物理扬声器听音、人工点击关闭窗口释放 WebView 后通过托盘/Dock 重建窗口水合，以及真实系统休眠/锁屏恢复（**未验证**）。
+
+## `search3` 快速分页与分块预取优化（2026-12-27）
+
+- 分支：`refactor/tauri-rust`；架构决策见 `docs/DECISIONS.md`（D047）。
+- 环境：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0（npm 10.9.3）、Rust/Cargo 工具链。
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.node.json`、`tsconfig.web.json`、`tsconfig.test.json` 三组全部通过 |
+| `npm test` | 通过 | 38 文件 / 226 项全部通过；新增 `search3` 500 首上限、8 MiB/25 秒大页边界、实际返回数 `nextOffset` 累加、音乐页分块零请求翻页/临近块尾预取至空列表、以及重复页防死循环回归 |
+| `npm run build` | 通过 | Electron main / preload / renderer 生产构建通过 |
+| `npm run build:renderer` | 通过 | Tauri 独立前端 `dist-renderer/` 构建通过 |
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 通过 | 15 项 Rust 单元测试 + 1 项端到端集成测试通过（新增本地 HTTP `/rest/search3.view` 500 首请求、服务端 200 首裁切实际偏移累加、空列表终止及 `trackCount > 500` 拒绝验证）；注：沙箱阻止 `/var/db/xcode_select_link`，在获准使用本机桌面编译环境后通过 |
+
+- 未验证项：真实大曲库 OpenSubsonic 服务器的在线 500 首分块浏览与翻页延迟、Electron 源码/打包应用桌面冒烟、Windows 11 x64 与 macOS 13+ arm64 实机运行与打包验证（均标为**未验证**）。本轮未创建提交、未推送、未发布。

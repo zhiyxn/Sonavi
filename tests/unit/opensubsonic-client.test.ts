@@ -222,6 +222,84 @@ describe('OpenSubsonicClient', () => {
     })
   })
 
+  it('search3 单次请求超过 50 条时使用 8 MiB 响应上限与 25 秒超时，小页请求继续保持默认边界', async () => {
+    const transport = new EndpointTransport({
+      search3: jsonResponse({
+        'subsonic-response': {
+          status: 'ok',
+          version: '1.16.1',
+          searchResult3: { artist: [], album: [], song: [] }
+        }
+      })
+    })
+    const client = new OpenSubsonicClient(transport)
+
+    await client.search3('https://music.example.com', 'listener', 'secret', {
+      query: '',
+      artistOffset: 0,
+      albumOffset: 0,
+      trackOffset: 0,
+      artistCount: 0,
+      albumCount: 0,
+      trackCount: 500
+    })
+    await client.search3('https://music.example.com', 'listener', 'secret', {
+      query: '关键词',
+      artistOffset: 0,
+      albumOffset: 0,
+      trackOffset: 0,
+      artistCount: 0,
+      albumCount: 0,
+      trackCount: 30
+    })
+
+    expect(transport.requestedOptions[0]).toMatchObject({
+      maxResponseBytes: 8 * 1024 * 1024,
+      operation: 'search3'
+    })
+    expect(transport.requestedOptions[1]).not.toHaveProperty('maxResponseBytes')
+    const bulkUrl = new URL(transport.requestedUrls[0] ?? '')
+    expect(bulkUrl.searchParams.get('query')).toBe('')
+    expect(bulkUrl.searchParams.get('songCount')).toBe('500')
+    expect(bulkUrl.searchParams.get('songOffset')).toBe('0')
+    expect(bulkUrl.searchParams.get('artistCount')).toBe('0')
+    expect(bulkUrl.searchParams.get('albumCount')).toBe('0')
+
+    vi.useFakeTimers()
+    const signals: AbortSignal[] = []
+    const slowTransport: ApiTransport = {
+      request: vi.fn((_url, signal) => {
+        signals.push(signal)
+        return new Promise<TransportResponse>((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('This operation was aborted', 'AbortError')),
+            { once: true }
+          )
+        })
+      })
+    }
+    const slowClient = new OpenSubsonicClient(slowTransport)
+    const pending = slowClient
+      .search3('https://music.example.com', 'listener', 'secret', {
+        query: '',
+        artistOffset: 0,
+        albumOffset: 0,
+        trackOffset: 0,
+        artistCount: 0,
+        albumCount: 0,
+        trackCount: 500
+      })
+      .then(() => null, (error: unknown) => error)
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(signals[0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(12_999)
+    expect(signals[0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toMatchObject({ code: 'timeout' })
+  })
+
   it('探测 ping、扩展和音乐文件夹，并把服务端 ID 统一为 string', async () => {
     const client = new OpenSubsonicClient(
       new EndpointTransport({

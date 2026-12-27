@@ -545,3 +545,22 @@ P01 已达到验收条件，P02～P10 已按序达到当时可用环境的代码
 - [x] 核对 README、许可、rc.8 发布和平台验证范围，查询社区准则与开源推广公告；研究结论存入 `docs/HANDOFF.md`。
 - [x] 用户授权后在 README 添加 LINUX DO 友链与社区认可说明，完成 Markdown 内容和差异检查。
 - 后续建议：补齐首次连接指南和演示素材，核验新版安装/升级，准备脱敏反馈字段，由用户按最新准则本人撰写并发布试用招募帖。这些后续建议尚未实施，不作为新产品阶段或发布授权。
+
+## 轻量重构：Tauri v2 + Rust 原生音频引擎（分支 `refactor/tauri-rust`，2026-12-27）
+
+- [x] M0：新建 `refactor/tauri-rust` 分支，记录决策 D046，初始化 `src-tauri/` Tauri v2 工程、严格 CSP、官方图标与独立 Vite 前端构建配置。
+- [x] M1：实现 Rust 系统密钥库凭据（`keyring`）、OpenSubsonic 客户端（含随机 salt MD5、超时/体积边界、可取消搜索）、统一代理策略与 schema v5 脱敏诊断。
+- [x] M2：实现音乐库、收藏/歌单 CRUD、AES-256-GCM 媒体句柄、账号隔离 128 MiB LRU 封面缓存、全局 6 并发与 `sonavi-media` 自定义协议。
+- [x] M3：实现纯 Rust 原生音频引擎（`BoundedRangeStream` 有界分块流 + `symphonia` 解码 + 重采样 + `cpal` 输出）、唯一后端队列状态机、自动回退转码、`transcodeOffset` seek、30s 缓冲看门狗、后端 Scrobble 与前端 Tauri 桥接。
+- [x] M4：实现单实例锁、托盘/菜单栏、关窗销毁 WebView 后台低内存播放、Dock/托盘重建窗口瞬时水合、`souvlaki` 系统媒体控制与休眠监听。
+- [x] M5：完成 `lint`、`typecheck`、38 组 Vitest、14 项 Rust 单测、本地 HTTP + Symphonia Range 流端到端集成测试、macOS Intel Release 构建（8.74 MiB）、Electron vs Tauri 同机内存对比、`.github/workflows/tauri-ci.yml` 与文档更新。
+- [ ] 本机 macOS Intel 连接真实 Navidrome 实测多格式物理听音、关窗销毁 WebView 后台播放与托盘/Dock 重建水合。
+- [ ] Windows 11 x64 与 macOS 13+ arm64 实机编译、运行、凭据库、音频输出、媒体键与安装包验收（当前标为未验证）。
+
+## `search3` 快速分页与分块预取优化（2026-12-27）
+
+- [x] 将共享 `SearchRequestSchema` 与 Rust `LibraryService::search` 的单页上限从 50 放宽至 500；Electron 与 Rust `search3` 大页请求（总数 > 50）分别启用 8 MiB 有界响应上限与 25 秒超时，小页与其余接口保持 1 MiB / 12 秒边界。
+- [x] 修复 Electron 与 Rust 两端 `search3` 的 `nextOffset` 计算，改为累加实际返回条目数量（`offset + returned.length`），并提升 Rust API HTTP 连接池空闲复用上限（`pool_max_idle_per_host(16)`）。
+- [x] `MusicPanel.vue` 空查询浏览改为按 500 首分块拉取 + 30 首瞬时切片翻页 + 临近块尾（剩余 ≤ 2 页）按实际返回偏移静默预取，持续至空列表或重复页保护终止；不做全量曲库同步，关键词搜索保持显式提交。
+- [x] 补充 Electron/Rust/Vue 单元测试与模拟 HTTP 集成测试，完成 `lint`、`typecheck`、`vitest`、`build`、`build:renderer` 与 `cargo test`。
+- [ ] 在真实大曲库 OpenSubsonic 服务器实测 500 首分块翻页与预取，以及 Windows 11 x64 / macOS arm64 实机复验（当前标为未验证）。

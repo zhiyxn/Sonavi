@@ -6,6 +6,8 @@ navidrome-vibe-coding-kit/*
 node_modules/
 out/
 dist/
+dist-renderer/
+src-tauri/target/
 release/
 coverage/
 artifacts/

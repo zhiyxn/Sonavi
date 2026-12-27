@@ -1,0 +1,52 @@
+name: Tauri Cross-Platform CI
+
+on:
+  push:
+    branches:
+      - refactor/tauri-rust
+  pull_request:
+    branches:
+      - refactor/tauri-rust
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+          - name: macos-x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: dmg
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundle: dmg
+    name: Verify Tauri (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:renderer
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SearchRequestSchema } from '../../src/shared/library-schema'
 import { LibraryService } from '../../src/main/services/library-service'
 import { MediaHandleRegistry } from '../../src/main/services/media-handle-registry'
 import type { ConnectionService } from '../../src/main/services/connection-service'
@@ -108,9 +109,9 @@ describe('LibraryService 搜索生命周期', () => {
     })).resolves.toMatchObject({
       ok: true,
       value: {
-        artistNextOffset: 12,
+        artistNextOffset: 10,
         albumNextOffset: 27,
-        trackNextOffset: 52,
+        trackNextOffset: 51,
         artistHasMore: false,
         albumHasMore: true,
         trackHasMore: false
@@ -131,6 +132,66 @@ describe('LibraryService 搜索生命周期', () => {
       },
       expect.any(AbortSignal)
     )
+  })
+
+  it('search3 允许单次最多请求 500 条并按实际返回数量累加偏移量', async () => {
+    const validRequest = SearchRequestSchema.parse({
+      sessionId: SESSION_ID,
+      requestId: '813489b6-8df7-4708-98ae-8dc3b7b14d22',
+      query: '',
+      artistOffset: 0,
+      albumOffset: 0,
+      trackOffset: 1000,
+      artistCount: 0,
+      albumCount: 0,
+      trackCount: 500
+    })
+    expect(validRequest.trackCount).toBe(500)
+    expect(() =>
+      SearchRequestSchema.parse({
+        ...validRequest,
+        trackCount: 501
+      })
+    ).toThrow()
+
+    const search3 = vi.fn().mockResolvedValue({
+      artists: [],
+      albums: [],
+      tracks: Array.from({ length: 200 }, (_, index) => ({
+        id: `track-${1000 + index}`,
+        title: `歌曲 ${1000 + index}`,
+        artist: 'Sonavi',
+        album: '大曲库',
+        duration: 180,
+        starred: false
+      }))
+    })
+    const connectionService = {
+      getSession: (sessionId: string) =>
+        sessionId === SESSION_ID
+          ? {
+              sessionId,
+              credential: {
+                serverUrl: 'https://music.example.com',
+                username: 'listener',
+                password: 'secret'
+              }
+            }
+          : null
+    } as unknown as ConnectionService
+    const service = new LibraryService(
+      connectionService,
+      { search3 } as unknown as OpenSubsonicClient,
+      new MediaHandleRegistry()
+    )
+
+    await expect(service.search(validRequest)).resolves.toMatchObject({
+      ok: true,
+      value: {
+        trackNextOffset: 1200,
+        trackHasMore: false
+      }
+    })
   })
 })
 

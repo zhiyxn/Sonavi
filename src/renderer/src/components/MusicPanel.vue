@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
-import { computed, nextTick, ref } from 'vue'
+import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Heart } from '@lucide/vue'
 import type { TrackSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
@@ -27,8 +27,45 @@ const submittedQuery = ref('')
 const page = ref(1)
 const pageSection = ref<HTMLElement | null>(null)
 const PAGE_SIZE = 30
+const BROWSE_CHUNK_SIZE = 500
+const PREFETCH_PAGE_THRESHOLD = 2
 
-const tracksQuery = useQuery({
+const isSearching = computed(() => submittedQuery.value.length > 0)
+
+const browseQuery = useInfiniteQuery({
+  queryKey: computed(() => ['search', props.sessionId, 'music', 'browse']),
+  initialPageParam: 0,
+  queryFn: ({ pageParam, signal }) => searchLibrary({
+    sessionId: props.sessionId,
+    query: '',
+    artistOffset: 0,
+    albumOffset: 0,
+    trackOffset: pageParam,
+    artistCount: 0,
+    albumCount: 0,
+    trackCount: BROWSE_CHUNK_SIZE
+  }, signal),
+  getNextPageParam: (lastPage, allPages) => {
+    if (lastPage.tracks.length === 0) return undefined
+    if (allPages.length > 1) {
+      const previousIds = new Set<string>()
+      for (const prior of allPages.slice(0, -1)) {
+        for (const track of prior.tracks) previousIds.add(track.id)
+      }
+      if (lastPage.tracks.every((track) => previousIds.has(track.id))) return undefined
+    }
+    if (lastPage.tracks.length < PAGE_SIZE && !lastPage.trackHasMore) return undefined
+    return lastPage.trackNextOffset > 0 ? lastPage.trackNextOffset : undefined
+  },
+  enabled: computed(() => !isSearching.value),
+  staleTime: Number.POSITIVE_INFINITY,
+  gcTime: Number.POSITIVE_INFINITY,
+  refetchOnMount: false,
+  refetchOnWindowFocus: false,
+  retry: false
+})
+
+const searchTracksQuery = useQuery({
   queryKey: computed(() => ['search', props.sessionId, 'music', submittedQuery.value, page.value]),
   queryFn: ({ signal }) => searchLibrary({
     sessionId: props.sessionId,
@@ -40,6 +77,7 @@ const tracksQuery = useQuery({
     albumCount: 0,
     trackCount: PAGE_SIZE
   }, signal),
+  enabled: isSearching,
   staleTime: Number.POSITIVE_INFINITY,
   gcTime: Number.POSITIVE_INFINITY,
   placeholderData: (previousData, previousQuery) =>
@@ -49,27 +87,112 @@ const tracksQuery = useQuery({
   retry: false
 })
 
-const tracks = computed<TrackSummary[]>(() => tracksQuery.data.value?.tracks ?? [])
-const paginationTotal = computed(() => {
-  if (tracksQuery.data.value?.trackHasMore) return page.value * PAGE_SIZE + 1
-  return (page.value - 1) * PAGE_SIZE + Math.max(1, tracks.value.length)
+const browseTracks = computed<TrackSummary[]>(() => {
+  const pages = browseQuery.data.value?.pages ?? []
+  if (pages.length === 0) return []
+  if (pages.length === 1) return pages[0]?.tracks ?? []
+  const seen = new Set<string>()
+  const merged: TrackSummary[] = []
+  for (const chunk of pages) {
+    for (const track of chunk.tracks) {
+      if (seen.has(track.id)) continue
+      seen.add(track.id)
+      merged.push(track)
+    }
+  }
+  return merged
 })
-const pageLoading = computed(
-  () => tracksQuery.isPlaceholderData.value &&
-    tracksQuery.data.value?.trackNextOffset !== page.value * PAGE_SIZE
+
+const tracks = computed<TrackSummary[]>(() => {
+  if (isSearching.value) return searchTracksQuery.data.value?.tracks ?? []
+  const start = (page.value - 1) * PAGE_SIZE
+  return browseTracks.value.slice(start, start + PAGE_SIZE)
+})
+
+const paginationTotal = computed(() => {
+  if (isSearching.value) {
+    if (searchTracksQuery.data.value?.trackHasMore) return page.value * PAGE_SIZE + 1
+    return (page.value - 1) * PAGE_SIZE + Math.max(1, tracks.value.length)
+  }
+  const loaded = browseTracks.value.length
+  if (browseQuery.hasNextPage.value) return Math.max(loaded, page.value * PAGE_SIZE) + 1
+  return Math.max(loaded, (page.value - 1) * PAGE_SIZE + Math.max(1, tracks.value.length))
+})
+
+const isPending = computed(() =>
+  isSearching.value ? searchTracksQuery.isPending.value : browseQuery.isPending.value
+)
+const isFetching = computed(() =>
+  isSearching.value ? searchTracksQuery.isFetching.value : browseQuery.isFetching.value
+)
+const isBlockingError = computed(() =>
+  isSearching.value
+    ? searchTracksQuery.isError.value
+    : browseQuery.isError.value && tracks.value.length === 0
+)
+const activeErrorMessage = computed(() => {
+  if (isSearching.value) {
+    return searchTracksQuery.isError.value
+      ? (searchTracksQuery.error.value?.message ?? '音乐列表加载失败。')
+      : null
+  }
+  return browseQuery.isError.value
+    ? (browseQuery.error.value?.message ?? '音乐列表加载失败。')
+    : null
+})
+const pageLoading = computed(() =>
+  isSearching.value
+    ? searchTracksQuery.isPlaceholderData.value
+    : browseQuery.isFetchingNextPage.value && tracks.value.length === 0
+)
+
+watch(
+  [
+    isSearching,
+    page,
+    () => browseTracks.value.length,
+    () => browseQuery.hasNextPage.value,
+    () => browseQuery.isFetchingNextPage.value,
+    () => browseQuery.isPending.value,
+    () => browseQuery.isError.value
+  ],
+  ([searching, currentPage, loadedCount, hasNext, fetchingNext, pending, errored]) => {
+    if (searching || pending || errored || !hasNext || fetchingNext) return
+    const startIndex = (currentPage - 1) * PAGE_SIZE
+    const loadedPages = Math.ceil(loadedCount / PAGE_SIZE)
+    const currentPageMissing = startIndex >= loadedCount
+    const currentPageShortAcrossChunks =
+      loadedCount >= PAGE_SIZE && currentPage * PAGE_SIZE > loadedCount
+    const nearBufferEnd =
+      loadedCount >= PAGE_SIZE * 2 && loadedPages - currentPage <= PREFETCH_PAGE_THRESHOLD
+    if (currentPageMissing || currentPageShortAcrossChunks || nearBufferEnd) {
+      void browseQuery.fetchNextPage()
+    }
+  },
+  { immediate: true }
 )
 
 useErrorToast(
-  () => tracksQuery.isError.value
-    ? (tracksQuery.error.value?.message ?? '音乐列表加载失败。')
-    : null,
+  () => activeErrorMessage.value,
   { title: '音乐列表加载失败', id: 'music-query-error' }
 )
+
+function refreshCurrentView(): void {
+  if (isSearching.value) {
+    void searchTracksQuery.refetch()
+    return
+  }
+  if (browseQuery.isError.value && browseTracks.value.length > 0 && browseQuery.hasNextPage.value) {
+    void browseQuery.fetchNextPage()
+    return
+  }
+  void browseQuery.refetch()
+}
 
 function submitSearch(): void {
   const nextQuery = input.value.trim()
   if (nextQuery === submittedQuery.value) {
-    void tracksQuery.refetch()
+    refreshCurrentView()
     return
   }
   page.value = 1
@@ -84,7 +207,8 @@ function handleSearchEnter(event: KeyboardEvent): void {
 
 async function updatePage(next: number): Promise<void> {
   const nextPage = Math.max(1, Math.floor(next))
-  if (nextPage === page.value || tracksQuery.isFetching.value) return
+  if (nextPage === page.value) return
+  if (isSearching.value && searchTracksQuery.isFetching.value) return
   page.value = nextPage
   await nextTick()
   pageSection.value?.scrollIntoView?.({ block: 'start' })
@@ -128,24 +252,24 @@ function appendTrack(track: TrackSummary): void {
       <Button
         type="button"
         variant="outline"
-        :disabled="tracksQuery.isFetching.value"
-        @click="tracksQuery.refetch()"
+        :disabled="isFetching"
+        @click="refreshCurrentView"
       >
-        {{ t(tracksQuery.isFetching.value ? '正在刷新…' : '刷新') }}
+        {{ t(isFetching ? '正在刷新…' : '刷新') }}
       </Button>
     </form>
 
-    <p v-if="tracksQuery.isPending.value" class="mt-5" role="status">{{ t('正在读取音乐…') }}</p>
+    <p v-if="isPending" class="mt-5" role="status">{{ t('正在读取音乐…') }}</p>
     <div
-      v-else-if="tracksQuery.isError.value"
+      v-else-if="isBlockingError"
       class="mt-6 rounded-2xl border border-sonavi-border bg-sonavi-raised p-6"
       role="alert"
     >
-      <p>{{ t(tracksQuery.error.value?.message ?? '音乐列表加载失败。') }}</p>
-      <Button class="mt-4" size="sm" @click="tracksQuery.refetch()">{{ t('重试') }}</Button>
+      <p>{{ t(activeErrorMessage ?? '音乐列表加载失败。') }}</p>
+      <Button class="mt-4" size="sm" @click="refreshCurrentView">{{ t('重试') }}</Button>
     </div>
     <template v-else>
-      <p v-if="tracks.length === 0" class="mt-6 text-sonavi-muted">
+      <p v-if="tracks.length === 0 && !pageLoading" class="mt-6 text-sonavi-muted">
         {{ submittedQuery ? t('没有找到“{query}”的歌曲。', { query: submittedQuery }) : t('音乐库中暂无歌曲。') }}
       </p>
       <template v-else>

@@ -1,0 +1,55 @@
+[package]
+name = "sonavi"
+version = "0.1.0-rc.8"
+description = "Windows 与 macOS 双平台 Navidrome 桌面音乐客户端"
+authors = ["Sonavi contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "sonavi_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util"] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream", "socks", "charset", "http2"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+md-5 = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+symphonia = { version = "0.5", features = ["all"] }
+cpal = "0.15"
+souvlaki = "0.8"
+thiserror = "2"
+parking_lot = "0.12"
+http = "1"
+bytes = "1"
+futures-util = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

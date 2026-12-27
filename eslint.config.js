@@ -5,7 +5,15 @@ import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
   {
-    ignores: ['node_modules/**', 'out/**', 'release/**', 'coverage/**', 'artifacts/**']
+    ignores: [
+      'node_modules/**',
+      'out/**',
+      'dist-renderer/**',
+      'src-tauri/**',
+      'release/**',
+      'coverage/**',
+      'artifacts/**'
+    ]
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -16,7 +24,8 @@ export default tseslint.config(
       'src/preload/**/*.ts',
       'scripts/**/*.mjs',
       'tests/**/*.{ts,mjs}',
-      'electron.vite.config.ts'
+      'electron.vite.config.ts',
+      'vite.config.ts'
     ],
     languageOptions: {
       globals: globals.node

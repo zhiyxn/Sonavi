@@ -18,6 +18,16 @@
   },
   "scripts": {
     "dev": "electron-vite dev",
+    "dev:renderer": "vite --config vite.config.ts",
+    "build:renderer": "npm run typecheck:web && vite build --config vite.config.ts",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:build:mac:x64": "tauri build --target x86_64-apple-darwin --bundles dmg",
+    "tauri:build:mac:arm64": "tauri build --target aarch64-apple-darwin --bundles dmg",
+    "tauri:build:win": "tauri build --target x86_64-pc-windows-msvc --bundles nsis",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml",
     "start": "electron-vite preview",
     "lint": "eslint . --max-warnings=0",
     "typecheck": "npm run typecheck:node && npm run typecheck:web && npm run typecheck:test",
@@ -37,6 +47,7 @@
   "dependencies": {
     "@lucide/vue": "1.45.0",
     "@tanstack/vue-query": "5.102.8",
+    "@tauri-apps/api": "2.13.0",
     "@vueuse/core": "15.0.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
@@ -50,6 +61,7 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@tailwindcss/vite": "4.3.3",
+    "@tauri-apps/cli": "2.13.1",
     "@types/node": "26.5.1",
     "@vitejs/plugin-vue": "6.0.8",
     "@vue/test-utils": "2.4.6",

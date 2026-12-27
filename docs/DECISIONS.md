@@ -500,3 +500,26 @@ main 从固定仓库、校验过的标签和当前平台文件名构造 HTTPS �
 rc.8 本地从锁文件重新执行 `npm ci` 后，Electron 44.3.0 尚未安装运行时。两个 Vitest worker 首次加载 Electron 时分别触发 `index.js` 中的同步安装，向同一目录并发解压，导致文件已存在和两个测试套件加载失败。普通 CI 与候选发布 workflow 在 `npm ci` 后、测试前显式执行 `node node_modules/electron/install.js`，串行准备当前主机的平台与架构；不关闭并行测试、不删除断言，也不改变 Electron 版本或应用安全设置。
 
 该命令使用锁定 Electron 的既有安装器和校验值，是 Windows/macOS 共用的 Node.js 入口。本地发布准备同样先执行该命令，再运行测试和冒烟；三目标最终证据以对应原生 runner 结果为准。
+
+## D046：独立分支重构为 Tauri v2 + Rust 原生音频引擎（复用 Vue 3 前端）
+
+- 日期：2026-12-27
+- 状态：已接受（位于独立分支 `refactor/tauri-rust`，保留 `main` 分支 Electron `0.1.0-rc.8` 可回退）
+
+为显著降低 Sonavi 在前台与后台播放时的常驻内存及安装包体积，本分支采用 Tauri v2（Rust 后端）重构桌面宿主，同时复用现有约 8,350 行 Vue 3 + TypeScript + Tailwind CSS + shadcn-vue + Pinia + TanStack Vue Query 前端界面，并继续同等支持 Windows 11 x64、macOS 13+ Intel x64 与 macOS 13+ Apple Silicon arm64。
+
+核心架构决定：
+1. **唯一原生音频引擎下沉至 Rust**：在 `src-tauri/src/audio/` 实现基于有界分块流式 HTTP Reader + `symphonia` 解码 + `cpal` 输出的原生 AudioEngine、播放队列状态机、自动回退转码、`transcodeOffset` seek、30 秒缓冲看门狗与后台 Scrobble 上报，避免整首歌曲读入内存，并彻底消除 macOS WKWebView 与 Windows WebView2 的音频编解码及 Range 流差异。
+2. **关窗销毁 WebView 后台极低内存模式**：默认关闭动作改为真正销毁主 `WebviewWindow` 释放系统 WebView 进程，仅保留常驻 Rust 进程维持播放、托盘/菜单栏、系统媒体键（Windows SMTC / macOS NowPlaying）与 Scrobble 上报；重新打开窗口时前端从 Rust 瞬时水合会话与播放状态。
+3. **凭据与安全边界不降级**：凭据改由系统原生密钥库（macOS Keychain / Windows Credential Manager）保存，不回退明文、不迁移 Electron `safeStorage` 私有密文（新架构首次启动重新登录）；封面通过 `sonavi-media` 自定义协议与 AES-256-GCM 不透明句柄提供，配合账号隔离 128 MiB LRU 缓存与全局 6 并发上限；保留严格 CSP、TLS 证书校验、统一代理策略与脱敏诊断边界。
+
+## D047：音乐页按 500 首分块拉取与预取 `search3`，不做全量曲库同步
+
+- 日期：2026-12-27
+- 状态：已接受
+
+部分支持内存快照的标准 Subsonic/OpenSubsonic 服务器允许使用空查询 `/rest/search3.view?query=&songCount=500&songOffset=...&artistCount=0&albumCount=0&f=json` 高速分页拉取歌曲。Sonavi 保持在线流式分页定位，不引入 30 万级全量曲库同步或本地曲库落盘，避免数十 MiB 额外常驻内存与启动同步等待，而是做以下标准协议适配：
+
+1. **严格按实际返回数量累加偏移量**：Electron（`src/main/services/library-service.ts`）与 Tauri Rust（`src-tauri/src/library.rs`）的 `search3` 结果均改为以 `offset + actualReturnedLength` 计算 `artistNextOffset`、`albumNextOffset`、`trackNextOffset`，确保服务端实际返回条数小于请求值时不漏歌、不错位。
+2. **有界放宽单页请求量与响应阈值**：共享 `SearchRequestSchema` 与 Rust 校验将 `artistCount`/`albumCount`/`trackCount` 上限从 50 放宽至 500；仅当 `search3` 单次请求总数超过 50 时启用 8 MiB 响应体上限与 25 秒超时，其余小页及接口继续保持 1 MiB / 12 秒边界。Rust HTTP 客户端启用 `pool_max_idle_per_host(16)` 复用热连接。
+3. **音乐页分块切片与临近块尾预取**：`MusicPanel.vue` 空查询浏览使用 `useInfiniteQuery` 按 `songCount=500` 拉取块、界面仍按每页 30 首切片展示；块内翻页零额外网络请求，接近块尾（剩余 ≤ 2 页）时按 `trackNextOffset` 静默预取下一块直至服务端返回空列表，并对忽略 `songOffset` 重复返回相同曲目 ID 的异常服务器做去重终止保护。关键词搜索保持显式提交与 30 首分页。不硬编码任何特定服务器地址。

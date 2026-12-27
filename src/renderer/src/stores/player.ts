@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, ref } from 'vue'
+import type { NativePlayerSnapshot } from '../../../shared/application'
 import type { TrackSummary } from '../../../shared/library'
 import { HtmlAudioEngine, isActivePlaybackState } from '../services/audio-engine/html-audio-engine'
 import type { AudioEngineSnapshot, AudioEngineState } from '../services/audio-engine/types'
@@ -51,12 +52,14 @@ function shuffleIds(ids: string[]): string[] {
 }
 
 export const usePlayerStore = defineStore('player', () => {
-  const engine = markRaw(new HtmlAudioEngine())
+  const nativePlayer = typeof window !== 'undefined' ? window.sonavi?.nativePlayer : undefined
+  const engine = nativePlayer ? null : markRaw(new HtmlAudioEngine())
   const state = ref<AudioEngineState>('idle')
   const currentTime = ref(0)
   const duration = ref(0)
   const volume = ref(1)
   const errorMessage = ref('')
+  const scrobbleError = ref('')
   const generationId = ref(0)
   const queue = ref<QueueEntry[]>([])
   const currentEntryId = ref<string | null>(null)
@@ -67,6 +70,32 @@ export const usePlayerStore = defineStore('player', () => {
   const automaticRecoveryAttempted = new Set<string>()
   let automaticRecoveryTimer: ReturnType<typeof setTimeout> | null = null
 
+  function applyNativeSnapshot(snapshot: NativePlayerSnapshot): void {
+    state.value = snapshot.state
+    currentTime.value = snapshot.currentTime
+    duration.value = snapshot.duration
+    volume.value = snapshot.volume
+    errorMessage.value = snapshot.errorMessage
+    scrobbleError.value = snapshot.scrobbleError
+    generationId.value = snapshot.generationId
+    queue.value = snapshot.queue
+    currentEntryId.value = snapshot.currentEntryId
+    playbackOrder.value = snapshot.playbackOrder
+    repeatMode.value = snapshot.repeatMode
+    playbackHistory.value = snapshot.playbackHistory
+  }
+
+  const hydrated: Promise<void> = nativePlayer
+    ? nativePlayer
+        .getSnapshot()
+        .then((snap) => applyNativeSnapshot(snap))
+        .catch(() => undefined)
+    : Promise.resolve()
+
+  if (nativePlayer) {
+    nativePlayer.onSnapshot((snap) => applyNativeSnapshot(snap))
+  }
+
   const currentEntry = computed(
     () => queue.value.find((entry) => entry.queueEntryId === currentEntryId.value) ?? null
   )
@@ -76,7 +105,7 @@ export const usePlayerStore = defineStore('player', () => {
   const canGoNext = computed(() => getNextEntryId() !== null)
   const canSeek = computed(() => track.value?.playback.seekMode !== 'unavailable')
 
-  engine.subscribe((event) => {
+  engine?.subscribe((event) => {
     if (event.type === 'ended') {
       if (
         event.generationId === generationId.value &&
@@ -156,6 +185,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (recordHistory && playbackHistory.value.at(-1) !== entry.queueEntryId) {
       playbackHistory.value.push(entry.queueEntryId)
     }
+    if (!engine) return
     await engine.load(
       {
         trackId: entry.trackId,
@@ -169,15 +199,25 @@ export const usePlayerStore = defineStore('player', () => {
     )
   }
 
+  function applyMaybeNativeSnapshot(snapshot: NativePlayerSnapshot | void): void {
+    if (snapshot) applyNativeSnapshot(snapshot)
+  }
+
   async function replaceQueue(
     tracks: TrackSummary[],
     startIndex: number,
     scope: PlaybackScope,
     autoplay = true
   ): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(
+        await nativePlayer.replaceQueue({ tracks, startIndex, scope, autoplay })
+      )
+      return
+    }
     cancelScheduledAutomaticRecovery()
     automaticRecoveryAttempted.clear()
-    engine.stop()
+    engine?.stop()
     queue.value = tracks.map((item) => createQueueEntry(item, scope))
     shuffleOrder.value =
       playbackOrder.value === 'shuffle'
@@ -199,12 +239,27 @@ export const usePlayerStore = defineStore('player', () => {
     restoredPlaybackOrder: PlaybackOrder,
     restoredRepeatMode: RepeatMode
   ): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(
+        await nativePlayer.restoreQueue({
+          tracks,
+          startIndex,
+          scope,
+          playbackOrder: restoredPlaybackOrder,
+          repeatMode: restoredRepeatMode
+        })
+      )
+      return
+    }
     playbackOrder.value = restoredPlaybackOrder
     repeatMode.value = restoredRepeatMode
     await replaceQueue(tracks, startIndex, scope, false)
   }
 
   async function refreshQueueTracks(freshTracks: TrackSummary[]): Promise<boolean> {
+    if (nativePlayer) {
+      return nativePlayer.refreshQueueTracks(freshTracks)
+    }
     if (
       freshTracks.length !== queue.value.length ||
       freshTracks.some((freshTrack, index) => freshTrack.id !== queue.value[index]?.trackId)
@@ -243,7 +298,7 @@ export const usePlayerStore = defineStore('player', () => {
     const activeEntry = entryById(currentId)
     if (!activeEntry || activeEntry.trackId !== freshCurrent.id) return true
     activeEntry.track = freshCurrent
-    await engine.load(
+    await engine?.load(
       {
         trackId: freshCurrent.id,
         streamUrl,
@@ -255,12 +310,16 @@ export const usePlayerStore = defineStore('player', () => {
       },
       shouldResume
     )
-    if (resumeAt > 0 && freshCurrent.playback.seekMode === 'native') engine.seek(resumeAt)
+    if (resumeAt > 0 && freshCurrent.playback.seekMode === 'native') engine?.seek(resumeAt)
     return true
   }
 
   function appendToQueue(tracks: TrackSummary[], scope: PlaybackScope): void {
     if (tracks.length === 0) return
+    if (nativePlayer) {
+      void nativePlayer.appendToQueue({ tracks, scope }).then(applyMaybeNativeSnapshot)
+      return
+    }
     const additions = tracks.map((item) => createQueueEntry(item, scope))
     queue.value.push(...additions)
     if (playbackOrder.value === 'shuffle') {
@@ -270,16 +329,28 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function playQueueEntry(queueEntryId: string): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(await nativePlayer.playEntry(queueEntryId))
+      return
+    }
     const entry = entryById(queueEntryId)
     if (entry) await loadEntry(entry, true)
   }
 
   async function next(): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(await nativePlayer.next())
+      return
+    }
     const nextEntry = entryById(getNextEntryId())
     if (nextEntry) await loadEntry(nextEntry, true)
   }
 
   async function previous(): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(await nativePlayer.previous())
+      return
+    }
     if (!currentEntry.value) return
 
     if (playbackOrder.value === 'shuffle') {
@@ -313,6 +384,10 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function removeQueueEntry(queueEntryId: string): void {
+    if (nativePlayer) {
+      void nativePlayer.removeEntry(queueEntryId).then(applyMaybeNativeSnapshot)
+      return
+    }
     const removingCurrent = currentEntryId.value === queueEntryId
     const wasActive = isActivePlaybackState(state.value)
     const orderBeforeRemoval = orderedEntryIds()
@@ -332,6 +407,10 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function moveQueueEntry(queueEntryId: string, targetIndex: number): void {
+    if (nativePlayer) {
+      void nativePlayer.moveEntry(queueEntryId, targetIndex).then(applyMaybeNativeSnapshot)
+      return
+    }
     const sourceIndex = queue.value.findIndex((entry) => entry.queueEntryId === queueEntryId)
     if (sourceIndex < 0 || queue.value.length < 2) return
     const safeTarget = Math.min(Math.max(0, targetIndex), queue.value.length - 1)
@@ -341,9 +420,13 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function clearQueue(): void {
+    if (nativePlayer) {
+      void nativePlayer.clearQueue().then(applyMaybeNativeSnapshot)
+      return
+    }
     cancelScheduledAutomaticRecovery()
     automaticRecoveryAttempted.clear()
-    engine.stop()
+    engine?.stop()
     queue.value = []
     currentEntryId.value = null
     shuffleOrder.value = []
@@ -351,20 +434,32 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function toggle(): void {
+    if (nativePlayer) {
+      void nativePlayer.toggle().then(applyMaybeNativeSnapshot)
+      return
+    }
     if (!currentEntry.value) return
-    if (isActivePlaybackState(state.value)) engine.pause()
-    else void engine.play()
+    if (isActivePlaybackState(state.value)) engine?.pause()
+    else void engine?.play()
   }
 
   function pause(): void {
-    engine.pause()
+    if (nativePlayer) {
+      void nativePlayer.pause().then(applyMaybeNativeSnapshot)
+      return
+    }
+    engine?.pause()
   }
 
   async function seek(seconds: number): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(await nativePlayer.seek(seconds))
+      return
+    }
     const entry = currentEntry.value
     if (!entry || !Number.isFinite(seconds)) return
     if (entry.track.playback.seekMode === 'native') {
-      engine.seek(seconds)
+      engine?.seek(seconds)
       return
     }
     if (entry.track.playback.seekMode === 'unavailable') return
@@ -380,7 +475,7 @@ export const usePlayerStore = defineStore('player', () => {
       errorMessage.value = result.message
       return
     }
-    await engine.load(
+    await engine?.load(
       {
         trackId: entry.trackId,
         streamUrl: result.streamUrl,
@@ -392,6 +487,10 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function retry(): Promise<void> {
+    if (nativePlayer) {
+      applyMaybeNativeSnapshot(await nativePlayer.retry())
+      return
+    }
     cancelScheduledAutomaticRecovery()
     await recoverCurrentEntry()
   }
@@ -411,7 +510,7 @@ export const usePlayerStore = defineStore('player', () => {
         errorMessage.value = result.message
         return
       }
-      await engine.load(
+      await engine?.load(
         {
           trackId: entry.trackId,
           streamUrl: result.streamUrl,
@@ -424,21 +523,29 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     await loadEntry(entry, true, false)
-    if (entry.track.playback.seekMode === 'native' && resumeAt > 0) engine.seek(resumeAt)
+    if (entry.track.playback.seekMode === 'native' && resumeAt > 0) engine?.seek(resumeAt)
   }
 
   async function restartCurrent(): Promise<void> {
     const entry = currentEntry.value
     if (!entry) return
-    if (entry.track.playback.seekMode === 'native') engine.seek(0)
+    if (entry.track.playback.seekMode === 'native') engine?.seek(0)
     else await loadEntry(entry, isActivePlaybackState(state.value), false)
   }
 
   function setVolume(nextVolume: number): void {
-    engine.setVolume(nextVolume)
+    if (nativePlayer) {
+      void nativePlayer.setVolume(nextVolume).then(applyMaybeNativeSnapshot)
+      return
+    }
+    engine?.setVolume(nextVolume)
   }
 
   function togglePlaybackOrder(): void {
+    if (nativePlayer) {
+      void nativePlayer.toggleOrder().then(applyMaybeNativeSnapshot)
+      return
+    }
     playbackOrder.value = playbackOrder.value === 'sequential' ? 'shuffle' : 'sequential'
     shuffleOrder.value =
       playbackOrder.value === 'shuffle'
@@ -448,6 +555,10 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function cycleRepeatMode(): void {
+    if (nativePlayer) {
+      void nativePlayer.cycleRepeat().then(applyMaybeNativeSnapshot)
+      return
+    }
     repeatMode.value =
       repeatMode.value === 'off' ? 'all' : repeatMode.value === 'all' ? 'one' : 'off'
   }
@@ -456,7 +567,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (!currentEntry.value) return
     if (repeatMode.value === 'one') {
       await restartCurrent()
-      await engine.play()
+      await engine?.play()
       return
     }
     await next()
@@ -473,6 +584,7 @@ export const usePlayerStore = defineStore('player', () => {
     duration,
     volume,
     errorMessage,
+    scrobbleError,
     generationId,
     queue,
     currentEntryId,
@@ -484,6 +596,7 @@ export const usePlayerStore = defineStore('player', () => {
     canGoPrevious,
     canGoNext,
     canSeek,
+    hydrated,
     replaceQueue,
     restoreQueue,
     refreshQueueTracks,

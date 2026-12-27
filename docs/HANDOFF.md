@@ -451,3 +451,24 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 用户明确授权在 README 添加 LINUX DO 友链并推送。计划：增加友链与社区认可说明，核对 Markdown 和差异，再提交并推送 `main`。
 - README 新增“友链”章节，链接固定为 `https://linux.do/`，明确 Sonavi 认可并支持该社区；不暗示官方合作或背书。
 - 本轮仅修改 README 与宣传准备知识记录；执行 `git diff --check` 和内容核对，不重跑产品测试，不扩大既有实机验证范围。
+
+## Tauri v2 + Rust 原生音频引擎轻量重构（2026-12-27）
+
+- 分支：`refactor/tauri-rust`（保留 `main` 分支 Electron `0.1.0-rc.8` 原样可随时回退）；未创建提交、未推送、未发布。架构决定已记入 `docs/DECISIONS.md`（D046）。
+- 核心落地：
+  - `src-tauri/`：完整实现 Tauri v2 Rust 后端（系统原生密钥库凭据 `credentials.rs`、OpenSubsonic 协议客户端 `opensubsonic.rs`、统一代理与策略 `network.rs`、schema v5 脱敏诊断 `diagnostics.rs`、AES-GCM 媒体句柄 `media_handles.rs`、账号隔离 128 MiB LRU 封面缓存与全局 6 并发 `sonavi-media` 自定义协议 `cover.rs`、音乐库与可取消搜索 `library.rs`、桌面偏好/窗口/暂停队列持久化 `desktop_state.rs`、版本更新检查 `update_check.rs`）。
+  - `src-tauri/src/audio/`：实现有界分块流式 HTTP Reader（128 KiB 分块 + 固定 256 KiB 头缓存 + 约 3 MiB 滑动 LRU 窗口，严禁整首读入内存）、`symphonia` 解码 + 重采样 + `cpal` 音频输出、唯一 Rust 队列与状态机、30 秒缓冲看门狗、1 次自动恢复、MP3 兼容回退、`transcodeOffset` seek 以及后台 Scrobble 上报。
+  - `src-tauri/src/platform/`：实现单实例、托盘/菜单栏（显示、播控、安全重启、真正退出）、**关窗真正销毁 WebView 释放内存而 Rust 持续后台播放**、Dock/托盘点击重建窗口瞬时水合、`souvlaki` 系统媒体控制与休眠监听。
+  - 前端复用：`src/renderer/src/bridge/tauri-bridge.ts` 实现 `window.sonavi` + `nativePlayer`，`usePlayerStore` 与桌面/上报/缓冲 composable 在 Tauri 环境下无缝对接 Rust 后端，原有 37 组 Vitest 测试全部兼容。
+- 实测对比（macOS 13.7.8 Intel x64）：`.app` 体积从 **249 MB → 8.74 MiB（-96.5%）**；前台启动 4 秒总 RSS 从 **354.3 MiB → 152.3 MiB（-57.0%）**，关窗后 WebKit 子进程销毁仅留 Rust 主进程。
+- 未验证与下一入口：本机人工连接真实 Navidrome 验证 FLAC/MP3/AAC/转码听音与关窗后台播放/重开水合，再在 Windows 11 x64 与 macOS arm64 实机/CI 完成跨平台验证；确认无误后再决定是否提交或合并。
+
+## `search3` 快速分页与分块预取优化（2026-12-27）
+
+- 决定（D047）：按用户最终确认不做全量曲库同步，仅针对支持空查询内存快照分页的标准 `search3` 接口做轻量流式优化，不硬编码任何服务器地址、不落盘曲库索引。
+- 变更摘要：
+  - 共享契约（`src/shared/library-schema.ts`）：`search3` 的 `artistCount` / `albumCount` / `trackCount` 上限从 50 放宽到 500。
+  - Electron 与 Tauri Rust 后端（`src/main/services/opensubsonic/client.ts`、`src/main/services/library-service.ts`、`src-tauri/src/opensubsonic.rs`、`src-tauri/src/library.rs`、`src-tauri/src/network.rs`）：`nextOffset` 改为累加实际返回数量；`search3` 单次请求总数 > 50 时使用 8 MiB 响应上限与 25 秒超时；Rust `reqwest` 连接池设 `pool_max_idle_per_host(16)`。
+  - 前端音乐页（`src/renderer/src/components/MusicPanel.vue`）：空查询浏览改为 `useInfiniteQuery` 按 500 首拉块、每页 30 首本地切片瞬时翻页，临近块尾（剩余 ≤ 2 页）时按实际 `trackNextOffset` 自动静默预取，直到服务端返回空列表或触发重复页保护；关键词搜索保持显式提交 30 首分页。
+- 验证：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0 下 `npm run lint`、`npm run typecheck`、`npm test`（38 文件/226 项）、`npm run build`、`npm run build:renderer` 与 `cargo test`（15 项 Rust 单测 + 1 项本地 HTTP `search3` 500 首分块与 Symphonia 集成测试）全部通过；详细记录见 `docs/TEST-REPORT.md`。
+- 未验证与下一入口：真实大曲库 OpenSubsonic 服务器的 500 首分块翻页与预取体验、Electron E2E 桌面冒烟、Windows 11 x64 与 macOS arm64 实机验证（均标为未验证）；本轮未创建提交、未推送、未发布。

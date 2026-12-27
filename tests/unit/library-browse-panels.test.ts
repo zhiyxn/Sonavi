@@ -77,7 +77,7 @@ describe('音乐库内嵌搜索与服务端分页', () => {
       query: '',
       artistCount: 0,
       albumCount: 0,
-      trackCount: 30,
+      trackCount: 500,
       trackOffset: 0
     }), expect.any(AbortSignal))
 
@@ -115,7 +115,7 @@ describe('音乐库内嵌搜索与服务端分页', () => {
             starred: false
           }]
         : [],
-      trackNextOffset: request.trackOffset + request.trackCount,
+      trackNextOffset: request.trackOffset + (request.trackOffset === 0 ? 1 : 0),
       trackHasMore: request.trackOffset === 0
     }))
     const wrapper = mount(MusicPanel, {
@@ -133,6 +133,148 @@ describe('音乐库内嵌搜索与服务端分页', () => {
       '[data-testid="music-pagination"] [data-slot="pagination-previous"]'
     )
     expect(previous.attributes('data-disabled')).toBeUndefined()
+  })
+
+  it('音乐页按 500 首分块拉取，块内翻页不发额外请求，临近块尾按实际返回数预取直到空列表', async () => {
+    const makeTracks = (start: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `track-${start + idx}`,
+        title: `歌曲 #${start + idx + 1}`,
+        artist: 'Sonavi Artist',
+        album: 'Sonavi Album',
+        duration: 180,
+        streamUrl: 'sonavi-media://media/11111111-1111-4111-8111-111111111111',
+        playback: { streamMode: 'original', seekMode: 'native', reason: '测试' },
+        starred: false
+      }))
+
+    // 模拟服务器将单页上限裁切为 200 首、第 2 批返回 150 首、第 3 批返回空列表
+    vi.mocked(searchLibrary).mockImplementation(async (request) => {
+      if (request.trackOffset === 0) {
+        const tracks = makeTracks(0, 200)
+        return result({
+          tracks,
+          trackNextOffset: 200,
+          trackHasMore: false
+        })
+      }
+      if (request.trackOffset === 200) {
+        const tracks = makeTracks(200, 150)
+        return result({
+          tracks,
+          trackNextOffset: 350,
+          trackHasMore: false
+        })
+      }
+      return result({
+        tracks: [],
+        trackNextOffset: request.trackOffset,
+        trackHasMore: false
+      })
+    })
+
+    const wrapper = mount(MusicPanel, {
+      props: { sessionId: SESSION_ID, serverId: 'https://music.example.com' },
+      global: globalOptions()
+    })
+    await flushPromises()
+
+    expect(searchLibrary).toHaveBeenCalledTimes(1)
+    expect(searchLibrary).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: '',
+        trackOffset: 0,
+        trackCount: 500,
+        artistCount: 0,
+        albumCount: 0
+      }),
+      expect.any(AbortSignal)
+    )
+    expect(wrapper.text()).toContain('歌曲 #1')
+    expect(wrapper.text()).toContain('歌曲 #30')
+
+    // 翻到第 2、3、4 页均命中本地块缓存，不产生额外网络请求
+    const nextButton = () =>
+      wrapper.get('[data-testid="music-pagination"] [data-slot="pagination-next"]')
+    await nextButton().trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('歌曲 #31')
+    expect(searchLibrary).toHaveBeenCalledTimes(1)
+
+    await nextButton().trigger('click')
+    await flushPromises()
+    await nextButton().trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('歌曲 #91')
+    expect(searchLibrary).toHaveBeenCalledTimes(1)
+
+    // 翻到第 5 页（距离已加载的 7 页仅差 2 页），按实际返回条数 200 自动静默预取下一块
+    await nextButton().trigger('click')
+    await flushPromises()
+    expect(searchLibrary).toHaveBeenCalledTimes(2)
+    expect(searchLibrary).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: '',
+        trackOffset: 200,
+        trackCount: 500
+      }),
+      expect.any(AbortSignal)
+    )
+
+    // 继续翻至末尾触发 offset=350 空列表确认，总计 350 首共 12 页，末页下一页禁用
+    for (let step = 0; step < 7; step += 1) {
+      await nextButton().trigger('click')
+      await flushPromises()
+    }
+    expect(searchLibrary).toHaveBeenCalledTimes(3)
+    expect(searchLibrary).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: '',
+        trackOffset: 350,
+        trackCount: 500
+      }),
+      expect.any(AbortSignal)
+    )
+    expect(wrapper.text()).toContain('歌曲 #331')
+    expect(wrapper.text()).toContain('歌曲 #350')
+    expect(nextButton().attributes('disabled')).toBeDefined()
+  })
+
+  it('服务器忽略 songOffset 重复返回相同歌曲时停止无限分页且不产生重复曲目', async () => {
+    const repeatedTracks = Array.from({ length: 60 }, (_, idx) => ({
+      id: `dup-${idx}`,
+      title: `重复曲目 ${idx + 1}`,
+      artist: 'Sonavi Artist',
+      album: 'Sonavi Album',
+      duration: 180,
+      streamUrl: 'sonavi-media://media/11111111-1111-4111-8111-111111111111',
+      playback: { streamMode: 'original', seekMode: 'native', reason: '测试' },
+      starred: false
+    }))
+    vi.mocked(searchLibrary).mockImplementation(async (request) =>
+      result({
+        tracks: repeatedTracks,
+        trackNextOffset: request.trackOffset + repeatedTracks.length,
+        trackHasMore: false
+      })
+    )
+
+    const wrapper = mount(MusicPanel, {
+      props: { sessionId: SESSION_ID, serverId: 'https://music.example.com' },
+      global: globalOptions()
+    })
+    await flushPromises()
+
+    // 60 首共 2 页；第 1 页距离末尾 <= 2 页会触发一次探测，返回完全重复 ID 后立即终止
+    expect(searchLibrary).toHaveBeenCalledTimes(2)
+    await wrapper.get('[data-testid="music-pagination"] [data-slot="pagination-next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('重复曲目 60')
+    expect(
+      wrapper
+        .get('[data-testid="music-pagination"] [data-slot="pagination-next"]')
+        .attributes('disabled')
+    ).toBeDefined()
   })
 
   it('专辑页保留字母列表，并在提交搜索后切换为专辑限定结果', async () => {

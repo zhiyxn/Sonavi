@@ -32,7 +32,9 @@ import {
 } from './transport'
 
 const RESPONSE_TIMEOUT_MS = 12_000
+const LARGE_SEARCH3_TIMEOUT_MS = 25_000
 const ARTISTS_RESPONSE_TIMEOUT_MS = 45_000
+const LARGE_SEARCH3_RESPONSE_BYTES = 8 * 1024 * 1024
 const LARGE_LIBRARY_RESPONSE_BYTES = 16 * 1024 * 1024
 
 export interface Search3Parameters {
@@ -539,6 +541,8 @@ export class OpenSubsonicClient {
     albums: AlbumWithCover[]
     tracks: TrackWithCover[]
   }> {
+    const isLargeBatch =
+      parameters.artistCount + parameters.albumCount + parameters.trackCount > 50
     const response = await this.request(
       'search3',
       baseUrl,
@@ -553,7 +557,14 @@ export class OpenSubsonicClient {
         songCount: parameters.trackCount,
         songOffset: parameters.trackOffset
       },
-      signal
+      signal,
+      undefined,
+      isLargeBatch
+        ? {
+            timeoutMs: LARGE_SEARCH3_TIMEOUT_MS,
+            maxResponseBytes: LARGE_SEARCH3_RESPONSE_BYTES
+          }
+        : undefined
     )
     const result = response.searchResult3
     return {
@@ -727,10 +738,16 @@ export class OpenSubsonicClient {
     password: string,
     parameters: EndpointParameters = {},
     externalSignal?: AbortSignal,
-    diagnosticContext?: Pick<ApiRequestOptions, 'requestContext' | 'attempt'>
+    diagnosticContext?: Pick<ApiRequestOptions, 'requestContext' | 'attempt'>,
+    limits?: { timeoutMs?: number; maxResponseBytes?: number }
   ): Promise<ParsedResponse> {
     const timeoutController = new AbortController()
-    const timeoutMs = endpoint === 'getArtists' ? ARTISTS_RESPONSE_TIMEOUT_MS : RESPONSE_TIMEOUT_MS
+    const timeoutMs =
+      limits?.timeoutMs ??
+      (endpoint === 'getArtists' ? ARTISTS_RESPONSE_TIMEOUT_MS : RESPONSE_TIMEOUT_MS)
+    const maxResponseBytes =
+      limits?.maxResponseBytes ??
+      (endpoint === 'getArtists' ? LARGE_LIBRARY_RESPONSE_BYTES : undefined)
     const signal = externalSignal
       ? AbortSignal.any([timeoutController.signal, externalSignal])
       : timeoutController.signal
@@ -739,9 +756,7 @@ export class OpenSubsonicClient {
     try {
       const url = buildEndpointUrl(baseUrl, endpoint, username, password, undefined, parameters)
       const response = await this.transport.request(url, signal, {
-        ...(endpoint === 'getArtists'
-          ? { maxResponseBytes: LARGE_LIBRARY_RESPONSE_BYTES }
-          : {}),
+        ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
         operation: endpoint,
         ...diagnosticContext,
         describeAbort: () => ({

@@ -1,0 +1,404 @@
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use sonavi_lib::audio::stream::BoundedRangeStream;
+use sonavi_lib::connection::ConnectionService;
+use sonavi_lib::cover::{CoverCacheService, CoverProtocolService};
+use sonavi_lib::credentials::{CredentialStore, MemorySecretBackend};
+use sonavi_lib::diagnostics::NetworkDiagnosticRecorder;
+use sonavi_lib::library::LibraryService;
+use sonavi_lib::media_handles::MediaHandleRegistry;
+use sonavi_lib::models::{
+    AlbumPageRequest, ConnectionTestInput, ConnectionTestResult, SearchRequest,
+};
+use sonavi_lib::network::NetworkPolicyService;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+
+/// Generates a valid 1-second 44.1kHz stereo 16-bit PCM WAV (~176 KB)
+fn synthesize_wav_bytes() -> Vec<u8> {
+    let sample_rate: u32 = 44_100;
+    let channels: u16 = 2;
+    let bits_per_sample: u16 = 16;
+    let num_samples: u32 = sample_rate; // 1 second
+    let data_len: u32 = num_samples * (channels as u32) * ((bits_per_sample / 8) as u32);
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    let byte_rate = sample_rate * (channels as u32) * ((bits_per_sample / 8) as u32);
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    let block_align = channels * (bits_per_sample / 8);
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..num_samples {
+        let phase = 2.0 * std::f32::consts::PI * 440.0 * (i as f32) / (sample_rate as f32);
+        let sample = (phase.sin() * 10_000.0) as i16;
+        out.extend_from_slice(&sample.to_le_bytes());
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+async fn start_mock_subsonic_server(
+    wav_bytes: Arc<Vec<u8>>,
+    cover_hits: Arc<AtomicUsize>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let png_bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let wav = wav_bytes.clone();
+            let hits = cover_hits.clone();
+            let png = png_bytes.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let range_header = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .and_then(|l| l.split_once(':'))
+                    .map(|(_, v)| v.trim().to_string());
+
+                if path.starts_with("/rest/ping.view") {
+                    let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.53.0","openSubsonic":true}}"#;
+                    write_json(&mut socket, body).await;
+                } else if path.starts_with("/rest/getOpenSubsonicExtensions.view") {
+                    let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonicExtensions":[{"name":"songLyrics","versions":[1]},{"name":"transcodeOffset","versions":[1]}]}}"#;
+                    write_json(&mut socket, body).await;
+                } else if path.starts_with("/rest/getMusicFolders.view") {
+                    let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","musicFolders":{"musicFolder":[{"id":1,"name":"Music"}]}}}"#;
+                    write_json(&mut socket, body).await;
+                } else if path.starts_with("/rest/getAlbumList2.view") {
+                    let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[{"id":"alb-1","name":"Test Album","artist":"Test Artist","songCount":1,"duration":1,"coverArt":"cov-1"}]}}}"#;
+                    write_json(&mut socket, body).await;
+                } else if path.starts_with("/rest/search3.view") {
+                    let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).unwrap();
+                    let song_offset: usize = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "songOffset")
+                        .and_then(|(_, v)| v.parse().ok())
+                        .unwrap_or(0);
+                    let song_count: usize = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "songCount")
+                        .and_then(|(_, v)| v.parse().ok())
+                        .unwrap_or(20);
+                    // Simulate a server with 200 total songs capping per-page response at 200
+                    let total_songs = 200usize;
+                    let end = (song_offset + song_count.min(200)).min(total_songs);
+                    let songs: Vec<serde_json::Value> = (song_offset..end)
+                        .map(|idx| {
+                            serde_json::json!({
+                                "id": format!("song-{idx}"),
+                                "title": format!("Track {idx}"),
+                                "artist": "Snapshot Artist",
+                                "album": "Snapshot Album",
+                                "duration": 180,
+                                "contentType": "audio/flac"
+                            })
+                        })
+                        .collect();
+                    let body = serde_json::json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "searchResult3": {
+                                "artist": [],
+                                "album": [],
+                                "song": songs
+                            }
+                        }
+                    })
+                    .to_string();
+                    write_json(&mut socket, &body).await;
+                } else if path.starts_with("/rest/getCoverArt.view") {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&png).await;
+                } else if path.starts_with("/rest/stream.view") {
+                    let total = wav.len();
+                    let start = range_header
+                        .as_deref()
+                        .and_then(|r| r.strip_prefix("bytes="))
+                        .and_then(|r| r.split('-').next())
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0)
+                        .min(total);
+                    let slice = &wav[start..];
+                    let end = total.saturating_sub(1);
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(slice).await;
+                } else {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    format!("http://127.0.0.1:{}", addr.port())
+}
+
+async fn write_json(socket: &mut tokio::net::TcpStream, body: &str) {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = socket.write_all(header.as_bytes()).await;
+    let _ = socket.write_all(body.as_bytes()).await;
+}
+
+#[tokio::test]
+async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() {
+    let wav = Arc::new(synthesize_wav_bytes());
+    let cover_hits = Arc::new(AtomicUsize::new(0));
+    let base_url = start_mock_subsonic_server(wav.clone(), cover_hits.clone()).await;
+
+    let dir = tempdir().unwrap();
+    let creds = Arc::new(CredentialStore::with_backend(
+        dir.path().to_path_buf(),
+        Box::new(MemorySecretBackend::default()),
+    ));
+    let diag = Arc::new(NetworkDiagnosticRecorder::new());
+    let policy = Arc::new(NetworkPolicyService::new(dir.path().to_path_buf()).unwrap());
+    let mut direct_settings = policy.get_settings();
+    direct_settings.proxy.mode = sonavi_lib::models::ProxyMode::Direct;
+    policy.update(direct_settings).unwrap();
+    let conn = Arc::new(ConnectionService::new(creds, policy.clone(), diag.clone()));
+    let handles = Arc::new(MediaHandleRegistry::new());
+    let cover_cache = Arc::new(CoverCacheService::new(dir.path().to_path_buf()));
+    let cover_proto = Arc::new(CoverProtocolService::new(
+        conn.clone(),
+        handles.clone(),
+        policy.clone(),
+        diag.clone(),
+        cover_cache.clone(),
+    ));
+    let library = Arc::new(LibraryService::new(
+        conn.clone(),
+        policy.clone(),
+        diag.clone(),
+        handles.clone(),
+    ));
+
+    // 1. Connect via OpenSubsonic ping + extensions + folders
+    let (res, _) = conn
+        .test(ConnectionTestInput {
+            server_url: base_url.clone(),
+            username: "alice".to_string(),
+            password: "secret".to_string(),
+            remember_me: true,
+            allow_insecure_http: true,
+            profile_id: None,
+        })
+        .await;
+    let session_id = match res {
+        ConnectionTestResult::Ok(ok) => {
+            assert!(ok.server.open_subsonic);
+            assert!(ok.server.extensions.contains(&"transcodeOffset".to_string()));
+            assert_eq!(ok.credential_persistence, "encrypted");
+            ok.session_id
+        }
+        ConnectionTestResult::Err { error, .. } => panic!("connection failed: {}", error.message),
+    };
+
+    // 2. Fetch albums & cover URL
+    let albums_res = library
+        .list_albums(AlbumPageRequest {
+            session_id: session_id.clone(),
+            list_type: "alphabeticalByName".to_string(),
+            offset: 0,
+            size: 30,
+            attempt: Some(1),
+        })
+        .await;
+    let cover_url = match albums_res {
+        sonavi_lib::models::ApiResult::Ok { value, .. } => {
+            assert_eq!(value.items.len(), 1);
+            value.items[0].cover_url.clone().unwrap()
+        }
+        sonavi_lib::models::ApiResult::Err { error, .. } => panic!("albums failed: {}", error.message),
+    };
+
+    // 3. Cover protocol fetches upstream once, then serves from LRU disk cache
+    let c1 = cover_proto.fetch_cover(&cover_url).await.unwrap();
+    assert_eq!(c1.content_type, "image/png");
+    assert_eq!(cover_hits.load(Ordering::SeqCst), 1);
+
+    let c2 = cover_proto.fetch_cover(&cover_url).await.unwrap();
+    assert_eq!(c2.bytes, c1.bytes);
+    assert_eq!(cover_hits.load(Ordering::SeqCst), 1); // 0 additional upstream requests!
+
+    // 4. BoundedRangeStream + Symphonia real HTTP Range streaming & WAV decode
+    let stream_url = url::Url::parse(&format!(
+        "{base_url}/rest/stream.view?id=t1&format=raw"
+    ))
+    .unwrap();
+    let rt = tokio::runtime::Handle::current();
+    let client = policy.http_client();
+    let proxy_mode = policy.get_proxy_mode();
+    let diag_clone = diag.clone();
+
+    let decoded_frames = tokio::task::spawn_blocking(move || {
+        let mut range_stream = BoundedRangeStream::open(
+            client,
+            stream_url,
+            rt,
+            CancellationToken::new(),
+            diag_clone,
+            proxy_mode,
+            false,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        // Verify seek works across HTTP Range stream
+        assert_eq!(range_stream.seek(SeekFrom::Start(44)).unwrap(), 44);
+        let mut probe_bytes = [0u8; 4];
+        assert_eq!(range_stream.read(&mut probe_bytes).unwrap(), 4);
+        assert_eq!(range_stream.seek(SeekFrom::Start(0)).unwrap(), 0);
+
+        let mut hint = Hint::new();
+        hint.with_extension("wav");
+        let mss = MediaSourceStream::new(Box::new(range_stream), Default::default());
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .unwrap();
+        let mut format = probed.format;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .unwrap();
+        let track_id = track.id;
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .unwrap();
+        let mut total_frames = 0usize;
+        while let Ok(pkt) = format.next_packet() {
+            if pkt.track_id() != track_id {
+                continue;
+            }
+            let decoded = decoder.decode(&pkt).unwrap();
+            total_frames += decoded.frames();
+        }
+        total_frames
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(decoded_frames, 44_100);
+
+    // 5. Verify search3 allows 500-song batch, accumulates actual returned count, and handles empty EOF
+    let first_chunk = library
+        .search(SearchRequest {
+            session_id: session_id.clone(),
+            request_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            query: String::new(),
+            artist_offset: 0,
+            album_offset: 0,
+            track_offset: 0,
+            artist_count: 0,
+            album_count: 0,
+            track_count: 500,
+        })
+        .await;
+    let next_offset = match first_chunk {
+        sonavi_lib::models::ApiResult::Ok { value, .. } => {
+            assert_eq!(value.tracks.len(), 200);
+            assert_eq!(value.track_next_offset, 200);
+            assert!(!value.track_has_more);
+            value.track_next_offset
+        }
+        sonavi_lib::models::ApiResult::Err { error, .. } => {
+            panic!("search3 chunk 0 failed: {}", error.message)
+        }
+    };
+
+    let eof_chunk = library
+        .search(SearchRequest {
+            session_id: session_id.clone(),
+            request_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            query: String::new(),
+            artist_offset: 0,
+            album_offset: 0,
+            track_offset: next_offset,
+            artist_count: 0,
+            album_count: 0,
+            track_count: 500,
+        })
+        .await;
+    match eof_chunk {
+        sonavi_lib::models::ApiResult::Ok { value, .. } => {
+            assert!(value.tracks.is_empty());
+            assert_eq!(value.track_next_offset, 200);
+            assert!(!value.track_has_more);
+        }
+        sonavi_lib::models::ApiResult::Err { error, .. } => {
+            panic!("search3 eof chunk failed: {}", error.message)
+        }
+    }
+
+    let oversized = library
+        .search(SearchRequest {
+            session_id: session_id.clone(),
+            request_id: "33333333-3333-4333-8333-333333333333".to_string(),
+            query: String::new(),
+            artist_offset: 0,
+            album_offset: 0,
+            track_offset: 0,
+            artist_count: 0,
+            album_count: 0,
+            track_count: 501,
+        })
+        .await;
+    match oversized {
+        sonavi_lib::models::ApiResult::Err { error, .. } => {
+            assert_eq!(error.code, "invalid-input");
+        }
+        sonavi_lib::models::ApiResult::Ok { .. } => panic!("expected invalid-input for track_count > 500"),
+    }
+}
