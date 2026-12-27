@@ -33,7 +33,6 @@ hex = "0.4"
 rand = "0.8"
 aes-gcm = "0.10"
 base64 = "0.22"
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
 symphonia = { version = "0.5", features = ["all"] }
 cpal = "0.15"
 souvlaki = "0.8"

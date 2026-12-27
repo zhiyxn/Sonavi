@@ -13,7 +13,7 @@ Sonavi is a lightweight, native-feeling cross-platform desktop music client for 
 - **Full Subsonic / OpenSubsonic workflow**: token+salt authentication, capability probing with graceful degradation, multi-server account management (up to 20 saved profiles), server-side pagination with 500-track chunked browsing, in-page search, favorites, playlists, playback queue (shuffle / repeat / reorder), synced & plain lyrics, and scrobbling;
 - **Transcoding & diagnostics**: original stream playback, optional MP3-compatible transcoding with `transcodeOffset` seeking, unified proxy policy, account-isolated cover cache (128 MiB LRU), and redacted diagnostics export;
 - **Desktop integration**: Windows tray & macOS menu-bar controls, native OS media keys (SMTC / Now Playing), single-instance lock, safe restart, paused queue restore, Simplified Chinese / English UI, and update checks with browser download links;
-- **Security boundaries**: credentials stored exclusively in native OS keystores (macOS Keychain / Windows Credential Manager, no plaintext fallback), strict Tauri CSP (`default-src 'none'`), `withGlobalTauri: false`, and never bypassing TLS verification;
+- **Security boundaries**: credentials stored exclusively by the Rust backend in a local `AES-256-GCM` encrypted vault inside the app data directory (owner-only permissions, no OS Keychain prompts, no plaintext fallback), strict Tauri CSP (`default-src 'none'`), `withGlobalTauri: false`, and never bypassing TLS verification;
 - **Releases**: the latest published pre-release is [v0.1.0-rc.8](https://github.com/zhiyxn/Sonavi/releases/tag/v0.1.0-rc.8) (legacy Electron build; verify with `SHA256SUMS.txt`). The Tauri v2 + Rust architecture is currently on `main` and awaiting its first cross-platform release build.
 
 Project documentation is currently written in Chinese; an English translation is planned.
@@ -23,7 +23,7 @@ Project documentation is currently written in Chinese; an English translation is
 - **轻量原生架构（Tauri v2 + Rust）**：独立 Rust 原生音频引擎（`symphonia` + `cpal`），采用有界分块 HTTP 流式传输与解码，不把整首无损音频读入内存；关闭窗口默认销毁 WebView 释放内存，由 Rust 后台持续播放、响应系统媒体键并上报播放记录；
 - **克制安静的原生桌面界面**：暖石色与琥珀色浅/深双主题，提供分组侧栏、磨砂吸顶工具栏、顶部大封面 Hero 详情页、带迷你封面与等宽时长的音乐表格、圆形艺术家画廊、带封面播放队列与大视窗同步歌词；
 - **开放协议优先**：使用标准 Subsonic / OpenSubsonic 协议连接 Navidrome 等服务器，支持 token+salt 认证与能力自动探测，不依赖私有 Web API；
-- **多服务器管理**：支持保存最多 20 个服务器账号，切换前二次确认，凭据仅存于系统原生密钥库（macOS Keychain / Windows Credential Manager），绝不回退明文；
+- **多服务器管理**：支持保存最多 20 个服务器账号，切换前二次确认，凭据仅由 Rust 后端以本地 `AES-256-GCM` 加密保存于应用数据目录（不触发系统钥匙串弹窗，绝不回退明文）；
 - **流畅音乐库浏览与检索**：支持音乐、专辑、艺术家服务端分页与页内搜索（音乐浏览支持按 500 首分块静默预取与本地瞬时翻页），以及收藏与完整歌单管理；
 - **可靠播放与网络策略**：支持原始音频流、MP3 兼容转码（支持 `transcodeOffset` 进度跳转）、统一系统/直连/手动代理、按账号隔离的 128 MiB LRU 封面缓存与脱敏连接诊断导出；
 - **桌面集成与双语**：Windows 托盘 / macOS 菜单栏播控、系统媒体键、单实例防多开、安全重启、暂停队列跨重启恢复、简体中文 / 英文界面切换，以及启动/手动检查更新（浏览器下载安装包）。

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
@@ -8,12 +9,65 @@ use uuid::Uuid;
 use crate::models::{NetworkDiagnosticEntry, ProxyMode};
 
 const SCHEMA_VERSION: u32 = 6;
-const MAX_ENTRIES: usize = 200;
-const MAX_EXPORT_BYTES: usize = 256 * 1024;
+const FULL_MAX_ENTRIES: usize = 200;
+const FULL_MAX_EXPORT_BYTES: usize = 256 * 1024;
+const LEAN_MAX_ENTRIES: usize = 60;
+const LEAN_MAX_EXPORT_BYTES: usize = 64 * 1024;
+const MAX_COVER_SAMPLE_WINDOW: usize = 64;
 const MAX_ERROR_DETAIL_LENGTH: usize = 200;
 const MAX_OPERATION_LENGTH: usize = 64;
 const MAX_ERROR_NAME_LENGTH: usize = 64;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB (handles 24-bit/192kHz Hi-Res FLAC)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticProfile {
+    /// Development / debug builds: keep up to 200 detailed entries and pretty-printed JSON.
+    Full,
+    /// Release builds (`tauri build`): lean 60-entry buffer, skip routine cover successes while
+    /// preserving summary counters/percentiles, and export compact JSON (<= 64 KiB).
+    Lean,
+}
+
+impl DiagnosticProfile {
+    pub const fn default_for_build() -> Self {
+        #[cfg(debug_assertions)]
+        {
+            Self::Full
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Self::Lean
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Lean => "lean",
+        }
+    }
+
+    const fn max_entries(self) -> usize {
+        match self {
+            Self::Full => FULL_MAX_ENTRIES,
+            Self::Lean => LEAN_MAX_ENTRIES,
+        }
+    }
+
+    const fn max_export_bytes(self) -> usize {
+        match self {
+            Self::Full => FULL_MAX_EXPORT_BYTES,
+            Self::Lean => LEAN_MAX_EXPORT_BYTES,
+        }
+    }
+
+    const fn fallback_truncated_entries(self) -> usize {
+        match self {
+            Self::Full => 100,
+            Self::Lean => 30,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DiagnosticRecordInput {
@@ -204,6 +258,7 @@ fn recommendation_for_event(event: &str) -> Option<&'static str> {
 #[serde(rename_all = "camelCase")]
 struct DiagnosticRuntimeInfo {
     host: &'static str,
+    profile: &'static str,
     platform: &'static str,
     arch: &'static str,
     app_version: String,
@@ -267,7 +322,9 @@ struct DiagnosticCounters {
 }
 
 pub struct NetworkDiagnosticRecorder {
+    profile: DiagnosticProfile,
     entries: Mutex<Vec<NetworkDiagnosticEntry>>,
+    cover_upstream_samples: Mutex<VecDeque<u64>>,
     counters: DiagnosticCounters,
 }
 
@@ -279,8 +336,14 @@ impl Default for NetworkDiagnosticRecorder {
 
 impl NetworkDiagnosticRecorder {
     pub fn new() -> Self {
+        Self::with_profile(DiagnosticProfile::default_for_build())
+    }
+
+    pub fn with_profile(profile: DiagnosticProfile) -> Self {
         Self {
-            entries: Mutex::new(Vec::with_capacity(MAX_ENTRIES)),
+            profile,
+            entries: Mutex::new(Vec::with_capacity(profile.max_entries())),
+            cover_upstream_samples: Mutex::new(VecDeque::with_capacity(MAX_COVER_SAMPLE_WINDOW)),
             counters: DiagnosticCounters::default(),
         }
     }
@@ -344,6 +407,21 @@ impl NetworkDiagnosticRecorder {
     }
 
     pub fn record(&self, input: DiagnosticRecordInput) {
+        if input.stage == "cover" && input.error_category == "none" {
+            if let Some(upstream_ms) = input.upstream_ms {
+                let mut samples = self.cover_upstream_samples.lock();
+                if samples.len() >= MAX_COVER_SAMPLE_WINDOW {
+                    samples.pop_front();
+                }
+                samples.push_back(upstream_ms.min(3_600_000));
+            }
+            // In release (Lean) builds, routine successful cover fetches are summarized via
+            // counters & latency percentiles without filling the entry buffer or exported JSON.
+            if self.profile == DiagnosticProfile::Lean {
+                return;
+            }
+        }
+
         let request_context = input
             .request_context
             .as_deref()
@@ -402,8 +480,9 @@ impl NetworkDiagnosticRecorder {
 
         let mut list = self.entries.lock();
         list.insert(0, entry);
-        if list.len() > MAX_ENTRIES {
-            list.truncate(MAX_ENTRIES);
+        let max_entries = self.profile.max_entries();
+        if list.len() > max_entries {
+            list.truncate(max_entries);
         }
     }
 
@@ -421,10 +500,11 @@ impl NetworkDiagnosticRecorder {
             .filter(|e| e.stage == "api" && e.error_category == "none")
             .map(|e| e.duration_ms)
             .collect();
-        let mut cover_upstreams: Vec<u64> = entries
+        let mut cover_upstreams: Vec<u64> = self
+            .cover_upstream_samples
+            .lock()
             .iter()
-            .filter(|e| e.stage == "cover" && e.error_category == "none")
-            .filter_map(|e| e.upstream_ms)
+            .copied()
             .collect();
 
         DiagnosticSummary {
@@ -455,6 +535,7 @@ impl NetworkDiagnosticRecorder {
                 generated_at: generated_at.clone(),
                 runtime: DiagnosticRuntimeInfo {
                     host: "tauri-v2-rust",
+                    profile: self.profile.as_str(),
                     platform: std::env::consts::OS,
                     arch: std::env::consts::ARCH,
                     app_version: app_version.to_string(),
@@ -463,14 +544,17 @@ impl NetworkDiagnosticRecorder {
                 redaction,
                 entries: slice,
             };
-            serde_json::to_string_pretty(&payload).unwrap_or_default()
+            match self.profile {
+                DiagnosticProfile::Full => serde_json::to_string_pretty(&payload).unwrap_or_default(),
+                DiagnosticProfile::Lean => serde_json::to_string(&payload).unwrap_or_default(),
+            }
         };
 
         let text = serialize_slice(&entries);
-        if text.len() <= MAX_EXPORT_BYTES {
+        if text.len() <= self.profile.max_export_bytes() {
             return text;
         }
-        serialize_slice(&entries[..entries.len().min(100)])
+        serialize_slice(&entries[..entries.len().min(self.profile.fallback_truncated_entries())])
     }
 }
 
@@ -583,5 +667,89 @@ mod tests {
         assert_eq!(recorder.list().len(), 200);
         let exported = recorder.export_text("0.1.0-rc.8");
         assert!(exported.contains("\"schemaVersion\": 6"));
+        assert!(exported.contains("\"profile\": \"full\""));
+    }
+
+    #[test]
+    fn lean_profile_drops_routine_cover_successes_keeps_summary_and_exports_compact_json() {
+        let recorder = NetworkDiagnosticRecorder::with_profile(DiagnosticProfile::Lean);
+        recorder.record_cover_cache_hit();
+        for ms in [120u64, 240, 360] {
+            recorder.record_cover_cache_miss();
+            recorder.record(DiagnosticRecordInput {
+                stage: "cover".to_string(),
+                proxy_mode: ProxyMode::System,
+                operation: Some("getCoverArt".to_string()),
+                request_context: None,
+                attempt: None,
+                event: None,
+                status: Some(200),
+                content_type: Some("image/webp".to_string()),
+                response_headers_ms: Some(ms),
+                response_bytes: Some(32_000),
+                queue_ms: Some(10),
+                upstream_ms: Some(ms),
+                error_category: "none".to_string(),
+                error_name: None,
+                error_detail: None,
+                duration_ms: ms + 10,
+            });
+        }
+        // Cover errors MUST still be kept in Lean mode
+        recorder.record(DiagnosticRecordInput {
+            stage: "cover".to_string(),
+            proxy_mode: ProxyMode::System,
+            operation: Some("getCoverArt".to_string()),
+            request_context: None,
+            attempt: None,
+            event: None,
+            status: Some(200),
+            content_type: Some("image/png".to_string()),
+            response_headers_ms: Some(200),
+            response_bytes: Some(13_000_000),
+            queue_ms: Some(0),
+            upstream_ms: Some(900),
+            error_category: "unexpected-content".to_string(),
+            error_name: Some("SizeLimitError".to_string()),
+            error_detail: Some("cover exceeded 12 MiB limit".to_string()),
+            duration_ms: 900,
+        });
+
+        // Routine cover successes were omitted from entries, only the error entry remains
+        assert_eq!(recorder.list().len(), 1);
+        assert_eq!(recorder.list()[0].error_name.as_deref(), Some("SizeLimitError"));
+
+        // Cap at 60 entries in Lean mode
+        for _ in 0..80 {
+            recorder.record(DiagnosticRecordInput {
+                stage: "api".to_string(),
+                proxy_mode: ProxyMode::System,
+                operation: Some("ping".to_string()),
+                request_context: None,
+                attempt: None,
+                event: None,
+                status: Some(200),
+                content_type: Some("application/json".to_string()),
+                response_headers_ms: Some(20),
+                response_bytes: Some(161),
+                queue_ms: None,
+                upstream_ms: None,
+                error_category: "none".to_string(),
+                error_name: None,
+                error_detail: None,
+                duration_ms: 25,
+            });
+        }
+        assert_eq!(recorder.list().len(), 60);
+
+        let exported = recorder.export_text("0.1.0-rc.8");
+        assert!(!exported.contains("\n  "), "lean export should be compact JSON");
+        assert!(exported.len() <= LEAN_MAX_EXPORT_BYTES);
+        let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(parsed["runtime"]["profile"], "lean");
+        assert_eq!(parsed["summary"]["coverCacheHits"], 1);
+        assert_eq!(parsed["summary"]["coverCacheMisses"], 3);
+        assert_eq!(parsed["summary"]["coverUpstreamP50Ms"], 240);
+        assert_eq!(parsed["summary"]["coverUpstreamP95Ms"], 360);
     }
 }

@@ -150,7 +150,7 @@ describe('ConnectPanel', () => {
       allowInsecureHttp: false
     })
     expect((wrapper.get('#password').element as HTMLInputElement).value).toBe('')
-    expect(wrapper.text()).toContain('凭据已使用系统加密保存')
+    expect(wrapper.text()).toContain('凭据已使用本地加密保存')
 
     await wrapper.get('[aria-label="连接 https://saved.example.com · saved-listener"]').trigger('click')
     await flushPromises()

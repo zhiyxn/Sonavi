@@ -531,3 +531,22 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 背景：实机复测 Schema v6 日志验证封面 `size=600`（0 错误、WebP 15~80 KB）、异步音频流 7/7 对账及关窗后台播放/重建窗口全部通过，但暴露 `src-tauri/src/platform/power.rs` 中 `|| mono_delta > 8.0` 会在 macOS 后台 App Nap 合并定时器时误触发 `SuspendOrLock` + `ResumeOrUnlock`。
 - 修复：提取 `detect_sleep_resume`，macOS 仅检测 `(wall_delta - mono_delta) > 10.0`（忽略 App Nap 同步推进与小幅 NTP 校时），Windows 保持 `(wall_delta - mono_delta) > 10.0 || mono_delta > 25.0`，并补齐单元测试。
 - 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml --lib` 18/18 通过；Windows 11 x64 与 macOS arm64 仍标为未验证。本轮未创建提交、未推送、未发布。
+
+## 修复重启生命周期与退出前窗口位置保存（2026-12-27）
+
+- 修复：`src-tauri/src/platform/mod.rs` 将 `request_restart` 改为调用 `app.request_restart()`（走完完整 `ExitRequested` / `Exit` / `cleanup_before_exit()` 释放单实例锁后再拉起新进程），并在 `request_restart` 与 `request_quit` 离开前保存主窗口尺寸与坐标；`src-tauri/src/lib.rs` 在启动时显式 `show` + `set_focus` 主窗口。
+- 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml`（19 项单测 + 1 项集成测试）全部通过；打包版 `.app` / `.exe` 真机重启仍待实机验收（`npm run dev` 模式因 CLI 随进程退出关闭 Vite 无法完整验证重启）。本轮未创建提交、未推送、未发布。
+
+## 设置页日志展示精简、Release 精简日志模式与 GitHub CI/Release 升级（2026-12-27）
+
+- 变更摘要：
+  1. 设置页（`src/renderer/src/components/SettingsPanel.vue`）：隐藏详细日志列表与刷新按钮，仅保留「导出诊断日志」按钮。
+  2. Release 精简日志（`src-tauri/src/diagnostics.rs`）：`tauri build`（`not(debug_assertions)`）自动切换为 `DiagnosticProfile::Lean`（60 条 / 64 KiB / 紧凑单行 JSON，忽略常规封面成功条目但保留完整 P50/P95 与缓存计数），开发构建继续保留 `Full` 模式。
+  3. CI / Release 工作流：更新 `.github/workflows/ci.yml`、新增 `.github/workflows/release.yml` 与跨平台 Node 辅助脚本 `scripts/tauri-bundle.mjs`，覆盖三目标 Tauri 验证、产物校验、SHA-256 摘要与标签发布（与 `update_check.rs` 产物命名严格对齐）。
+- 验证：前端 `lint`、`typecheck`、`test`（20 文件 / 107 项）、`build`、`scripts/tauri-bundle.mjs validate-tag` 及 Rust `cargo test`（20 项单测 + 1 项集成测试）全部通过。远端 GitHub Actions 实跑与 Windows 11 x64 / macOS arm64 实机仍标为**未验证**。本轮未创建提交、未推送、未发布。
+
+## 移除系统钥匙串依赖，切换为本地 AES-256-GCM 加密凭据库（2026-12-27）
+
+- 决策：D050（按用户明确授权同步更新 `AGENTS.md` 与 `README.md`）。全平台移除 `keyring`（不再调用 macOS Keychain / Windows Credential Manager），彻底消除未签名 macOS 包每次编译/重启反复弹钥匙串密码框的问题。
+- 实现：`src-tauri/src/credentials.rs` 新增 `LocalEncryptedSecretBackend`，使用随机 256 位主密钥（`credentials.key`）和 `AES-256-GCM`（96 位随机 Nonce + `profile_id` AAD）将密文原子写入 `credentials.vault.v1.json`（Unix `0600` 权限），保留下次启动自动登录与多服务器切换，依然严禁明文落盘或进入 renderer / 日志。前端同步将文案更新为「本地加密」。
+- 验证：前端全量验证（`lint` / `typecheck` / 20 文件 107 项单测 / `build`）与 Rust 全量测试（21 项单测 + 1 项集成测试）全部通过。提示：旧版保存在系统钥匙串的账号不自动迁移，升级后需重新登录一次以写入本地加密库。本轮未创建提交、未推送、未发布。

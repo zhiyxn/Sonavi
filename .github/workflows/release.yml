@@ -1,0 +1,165 @@
+name: Sonavi Tauri Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_PROGRESS_WHEN: never
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: ${{ matrix.name }} release gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            package-target: win-x64
+            extension: exe
+          - name: macOS Intel x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: dmg
+            package-target: mac-x64
+            extension: dmg
+          - name: macOS Apple Silicon arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            bundle: dmg
+            package-target: mac-arm64
+            extension: dmg
+
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v7
+
+      - name: Use project Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Validate tag matches package versions
+        env:
+          SONAVI_RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/tauri-bundle.mjs validate-tag
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install locked Node dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Frontend unit tests
+        run: npm test
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high --registry=https://registry.npmjs.org
+
+      - name: Rust unit and integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri release bundle
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+
+      - name: Verify and stage canonical installer
+        run: node scripts/tauri-bundle.mjs verify ${{ matrix.target }} ${{ matrix.package-target }} release-stage
+
+      - name: Upload staged installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.package-target }}
+          path: release-stage/Sonavi-*-${{ matrix.package-target }}.${{ matrix.extension }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v7
+
+      - name: Use project Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download Windows x64 installer
+        uses: actions/download-artifact@v8
+        with:
+          name: release-win-x64
+          path: release-assets
+
+      - name: Download macOS Intel x64 installer
+        uses: actions/download-artifact@v8
+        with:
+          name: release-mac-x64
+          path: release-assets
+
+      - name: Download macOS Apple Silicon arm64 installer
+        uses: actions/download-artifact@v8
+        with:
+          name: release-mac-arm64
+          path: release-assets
+
+      - name: Collect installers and generate SHA256SUMS.txt
+        run: node scripts/tauri-bundle.mjs collect release-assets release-upload
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          notes_file="docs/RELEASE-NOTES-${tag}.md"
+          test -f "$notes_file" || { echo "缺少发布说明：$notes_file"; exit 1; }
+          if [[ "$tag" == *"-rc."* ]]; then
+            title="Sonavi ${tag} 测试版"
+            release_flags=(--prerelease --latest=false)
+          else
+            title="Sonavi ${tag}"
+            release_flags=(--prerelease=false --latest)
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-upload/* --clobber
+            gh release edit "$tag" --title "$title" --notes-file "$notes_file" "${release_flags[@]}"
+          else
+            gh release create "$tag" release-upload/* --verify-tag --title "$title" --notes-file "$notes_file" "${release_flags[@]}"
+          fi

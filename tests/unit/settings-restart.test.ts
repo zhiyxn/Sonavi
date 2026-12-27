@@ -17,6 +17,7 @@ afterEach(() => {
 describe('设置页安全重启', () => {
   it('取消不调用 IPC，确认后只请求一次重启', async () => {
     const restartApplication = vi.fn(async () => true)
+    const exportDiagnostics = vi.fn(async () => ({ exported: true, cancelled: false }))
     const updatePreferences = vi.fn(async (preferences: DesktopPreferences) => preferences)
     const checkForUpdates = vi.fn(async () => ({ status: 'available', version: '0.1.0-rc.8', downloadAvailable: true }))
     const openReleasesPage = vi.fn(async () => true)
@@ -45,7 +46,8 @@ describe('设置页安全重启', () => {
             playback: { mode: 'automatic', maxBitRate: 320 },
             proxy: { mode: 'system' }
           }),
-          listDiagnostics: async () => []
+          listDiagnostics: async () => [],
+          exportDiagnostics
         }
       } as unknown as SonaviApi,
       configurable: true
@@ -126,6 +128,14 @@ describe('设置页安全重启', () => {
     expect(wrapper.get('#proxy-mode').text()).toBe('Use system proxy')
     setActiveLanguage('zh-CN')
     await nextTick()
+
+    expect(wrapper.find('.diagnostics-list').exists()).toBe(false)
+    const exportButton = wrapper.findAll('button')
+      .find((button) => button.text() === '导出诊断日志')
+    expect(exportButton).toBeDefined()
+    await exportButton?.trigger('click')
+    await flushPromises()
+    expect(exportDiagnostics).toHaveBeenCalledOnce()
 
     const restartButton = wrapper.findAll('button')
       .find((button) => button.text() === '重启 Sonavi')

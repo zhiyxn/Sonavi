@@ -547,3 +547,14 @@ rc.8 本地从锁文件重新执行 `npm ci` 后，Electron 44.3.0 尚未安装�
 2. **新增三类原生阶段与错误分类**：阶段扩展为 8 类，新增 `audio-decode`（`symphonia` 探测、解码就绪、回退转码、自动恢复、缓冲看门狗超时）、`audio-output`（`cpal` 音频设备初始化失败与热插拔重建）和 `desktop-lifecycle`（`window-closed-background`、`window-recreated`、`system-suspend`、`system-resume`、`proxy-reset`）；错误分类新增 `decode` 与 `audio-device`。
 3. **补齐关键性能指标与 1 GiB 字节上限**：`responseBytes` 上限由 32 MiB 放宽至 1 GiB（完整记录 24-bit/192kHz Hi-Res FLAC）；`BoundedRangeStream` 与 `CoverProtocolService` 均记录精确 `responseHeadersMs`（TTFB）与封面 5 MiB 超限诊断。
 4. **白名单 `requestContext` 与零敏感信息红线不变**：仅放行三种严格正则/解析白名单格式：`getAlbumList2`（`listType/page/size`）、`search3`（`kind/offset/count/hasQuery`，绝不记录查询关键词）与 `audio-decode`/`audio-output`（`src=<rate>Hz/<ch>ch,out=<rate>Hz/<ch>ch,seekable=<bool>`，绝不记录音频设备名称或歌曲信息）。仍保持 200 条与 256 KiB 导出上限，禁止记录 URL、主机名、账号、凭据、token、salt、Cookie、资源 ID、本地路径、音频设备名或响应正文。
+
+## D050：移除系统钥匙串依赖，改用 Rust 本地 AES-256-GCM 加密凭据库
+
+- 日期：2026-12-27
+- 状态：已接受（按用户明确授权变更；取代 D046 第 3 条与 `AGENTS.md` 中关于系统原生密钥库的旧要求）
+
+在未正式签名的 macOS 开发构建与 RC 候选包中，每次重新编译都会改变 ad-hoc 签名，导致 macOS Keychain 反复弹出系统密码授权框，严重干扰日常打开与自动登录体验。经用户明确选择方案，全平台移除 `keyring` 依赖（不再调用 macOS Keychain / Windows Credential Manager），改由 Rust 后端 `LocalEncryptedSecretBackend` 管理凭据：
+
+1. **本地加密落盘与文件权限**：在 `appDataDir` 生成随机 256 位主密钥（`credentials.key`）并以 `AES-256-GCM`（每条随机 96 位 Nonce + `profile_id` 作为 AAD 认证绑定）加密保存凭据至 `credentials.vault.v1.json`，索引文件 `credentials.v3.json` 仍不含任何密码；所有文件均通过临时文件 + `0o600` 权限（Unix）+ 原子重命名写入。
+2. **保留功能与安全红线**：保留下次启动自动登录（`connection_restore`）与最多 20 个已保存服务器切换/删除；继续严禁明文落盘，严禁凭据进入 renderer store、`localStorage`、日志或认证 URL，密文损坏或鉴权失败时不回退明文。
+3. **安全边界说明**：该方案以操作系统当前用户目录隔离与文件级加密取代系统钥匙串硬件隔离，不提供系统锁屏级钥匙串拦截，已在前端文案、`README.md` 与 `AGENTS.md` 中如实表述为“本地加密”。旧版保存在 macOS Keychain / Windows Credential Manager 中的凭据不会自动迁移，更新后需重新登录一次以写入本地加密库。

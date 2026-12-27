@@ -73,7 +73,7 @@ impl AppState {
         rt_handle: Option<tokio::runtime::Handle>,
     ) -> Result<Self, String> {
         std::fs::create_dir_all(&user_data_dir).map_err(|e| e.to_string())?;
-        let credentials = Arc::new(CredentialStore::new_os(user_data_dir.clone()));
+        let credentials = Arc::new(CredentialStore::new_local(user_data_dir.clone()));
         let diagnostics = Arc::new(NetworkDiagnosticRecorder::new());
         let network_policy = Arc::new(NetworkPolicyService::new(user_data_dir.clone())?);
         let connection = Arc::new(ConnectionService::new(
@@ -763,8 +763,9 @@ fn desktop_complete_quit_preparation() -> bool {
 
 #[tauri::command]
 fn desktop_restart_application(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> bool {
-    state.platform.request_restart(&app, &state.audio);
-    true
+    state
+        .platform
+        .request_restart(&app, &state.audio, &state.desktop_state)
 }
 
 #[tauri::command]
@@ -925,21 +926,22 @@ pub fn run() {
                 }
             }));
 
-            // Restore initial main window bounds if persisted
-            if let (Some(win), Some(persisted)) = (
-                app.get_webview_window(MAIN_WINDOW_LABEL),
-                state.desktop_state.get_window_state(),
-            ) {
-                let _ = win.set_size(tauri::LogicalSize::new(
-                    persisted.width as f64,
-                    persisted.height as f64,
-                ));
-                if let (Some(x), Some(y)) = (persisted.x, persisted.y) {
-                    let _ = win.set_position(tauri::LogicalPosition::new(x as f64, y as f64));
+            // Restore initial main window bounds if persisted, and focus on launch/restart
+            if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                if let Some(persisted) = state.desktop_state.get_window_state() {
+                    let _ = win.set_size(tauri::LogicalSize::new(
+                        persisted.width as f64,
+                        persisted.height as f64,
+                    ));
+                    if let (Some(x), Some(y)) = (persisted.x, persisted.y) {
+                        let _ = win.set_position(tauri::LogicalPosition::new(x as f64, y as f64));
+                    }
+                    if persisted.maximized {
+                        let _ = win.maximize();
+                    }
                 }
-                if persisted.maximized {
-                    let _ = win.maximize();
-                }
+                let _ = win.show();
+                let _ = win.set_focus();
             }
 
             app.manage(state);
@@ -956,7 +958,9 @@ pub fn run() {
 
                 let close_action = state.desktop_state.get_preferences().close_action;
                 if close_action == "quit" || state.platform.is_quitting() {
-                    state.platform.request_quit(window.app_handle(), &state.audio);
+                    state
+                        .platform
+                        .request_quit(window.app_handle(), &state.audio, &state.desktop_state);
                 } else {
                     state.diagnostics.record_lifecycle_event(
                         "window-closed-background",

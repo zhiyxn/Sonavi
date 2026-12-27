@@ -2,13 +2,12 @@
 import { computed, onMounted, ref } from 'vue'
 import type { ApplicationInfo } from '../../../shared/application'
 import type { ConnectionSuccessResult } from '../../../shared/connection'
-import type { NetworkDiagnosticEntry, NetworkSettings } from '../../../shared/network'
+import type { NetworkSettings } from '../../../shared/network'
 import type { CoverCacheInfo, DesktopPreferences } from '../../../shared/desktop'
 import { openReleasesPage, openUpdateDownload } from '../services/application-info'
 import { showErrorToast } from '../lib/notifications'
 import {
   exportNetworkDiagnostics,
-  loadNetworkDiagnostics,
   loadNetworkSettings,
   saveNetworkSettings
 } from '../services/network'
@@ -40,7 +39,6 @@ const emit = defineEmits<{
 }>()
 
 const settings = ref<NetworkSettings | null>(null)
-const diagnostics = ref<NetworkDiagnosticEntry[]>([])
 const statusMessage = ref('')
 const saving = ref(false)
 const savingDesktop = ref(false)
@@ -101,17 +99,6 @@ const selectedProxyModeLabel = computed(() =>
   proxyModeOptions.value.find((option) => option.value === settings.value?.proxy.mode)?.label ?? ''
 )
 
-const stageLabels = computed(() => ({
-  api: 'API',
-  cover: t('封面'),
-  'audio-original': t('原始音频'),
-  'audio-transcode': t('转码音频'),
-  'audio-decode': t('音频解码'),
-  'audio-output': t('音频输出'),
-  'playback-buffer': t('播放缓冲'),
-  'desktop-lifecycle': t('桌面宿主')
-} as const))
-
 onMounted(async () => {
   try {
     await desktop.initialize()
@@ -120,7 +107,6 @@ onMounted(async () => {
       loadNetworkSettings(),
       loadCoverCacheInfo(props.connection.sessionId)
     ])
-    await refreshDiagnostics()
   } catch {
     showErrorToast('无法读取网络与播放设置。', {
       title: '设置加载失败',
@@ -258,10 +244,6 @@ async function saveSettings(): Promise<void> {
   } finally {
     saving.value = false
   }
-}
-
-async function refreshDiagnostics(): Promise<void> {
-  diagnostics.value = await loadNetworkDiagnostics()
 }
 
 async function exportDiagnostics(): Promise<void> {
@@ -474,25 +456,11 @@ async function exportDiagnostics(): Promise<void> {
         <h2 class="settings-group-title">{{ t('连接诊断') }}</h2>
         <div class="settings-card">
           <div class="settings-row-inline">
-            <p class="settings-help">{{ t('仅记录阶段、端点名、状态、类型、分类、耗时与脱敏后的错误文本，不记录 URL、账号、token、资源 ID 或响应正文。') }}</p>
-            <div class="flex shrink-0 gap-2">
-              <Button variant="outline" size="sm" @click="refreshDiagnostics">{{ t('刷新') }}</Button>
-              <Button variant="ghost" size="sm" @click="exportDiagnostics">{{ t('导出') }}</Button>
-            </div>
+            <p class="settings-help">{{ t('仅记录脱敏后的端点名、状态、分类、耗时与错误摘要，不记录 URL、账号、token、资源 ID 或响应正文。需要排查问题时可导出诊断文件。') }}</p>
+            <Button variant="outline" size="sm" class="shrink-0" @click="exportDiagnostics">
+              {{ t('导出诊断日志') }}
+            </Button>
           </div>
-          <p v-if="diagnostics.length === 0" class="settings-help px-[18px] pb-[14px]">
-            {{ t('暂无请求记录；使用音乐库或播放后再刷新。') }}
-          </p>
-          <ol v-else class="diagnostics-list">
-            <li v-for="entry in diagnostics.slice(0, 20)" :key="entry.id">
-              <strong>{{ stageLabels[entry.stage] }}</strong>
-              <span>
-                {{ entry.event || entry.operation || '—' }}<template v-if="entry.requestContext"> · {{ entry.requestContext }}</template><template v-if="entry.attempt"> · {{ t('第 {attempt} 次', { attempt: entry.attempt }) }}</template> · {{ entry.status ?? '—' }} · {{ entry.contentType || t('无类型') }} · {{ entry.durationMs }} ms<template v-if="entry.queueMs !== undefined"> · {{ t('排队 {duration} ms', { duration: entry.queueMs }) }}</template><template v-if="entry.upstreamMs !== undefined"> · {{ t('上游 {duration} ms', { duration: entry.upstreamMs }) }}</template><template v-if="entry.responseHeadersMs !== undefined"> · {{ t('响应头 {duration} ms', { duration: entry.responseHeadersMs }) }}</template><template v-if="entry.responseBytes !== undefined"> · {{ t('已读 {size}', { size: formatBytes(entry.responseBytes) }) }}</template>
-              </span>
-              <span>{{ entry.errorCategory }} · {{ t(entry.recommendation) }}</span>
-              <span v-if="entry.errorDetail">{{ entry.errorName || 'Error' }}: {{ t(entry.errorDetail) }}</span>
-            </li>
-          </ol>
         </div>
       </section>
 

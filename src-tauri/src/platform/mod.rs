@@ -47,17 +47,30 @@ impl PlatformController {
         self.quitting.store(true, Ordering::SeqCst);
     }
 
-    pub fn request_restart(&self, app: &AppHandle, audio: &NativeAudioEngine) {
+    pub fn request_restart(
+        &self,
+        app: &AppHandle,
+        audio: &NativeAudioEngine,
+        desktop_state: &DesktopStateService,
+    ) -> bool {
         if self.restart_requested.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
+        save_main_window_bounds_from_app(app, desktop_state);
         self.mark_quitting();
         audio.flush_paused_queue();
         audio.pause();
-        app.restart();
+        app.request_restart();
+        true
     }
 
-    pub fn request_quit(&self, app: &AppHandle, audio: &NativeAudioEngine) {
+    pub fn request_quit(
+        &self,
+        app: &AppHandle,
+        audio: &NativeAudioEngine,
+        desktop_state: &DesktopStateService,
+    ) {
+        save_main_window_bounds_from_app(app, desktop_state);
         self.mark_quitting();
         audio.flush_paused_queue();
         audio.pause();
@@ -246,8 +259,10 @@ pub fn setup_tray(
         "tray-toggle" => audio_menu.toggle(),
         "tray-prev" => audio_menu.previous(),
         "tray-next" => audio_menu.next(),
-        "tray-restart" => platform_menu.request_restart(app, &audio_menu),
-        "tray-quit" => platform_menu.request_quit(app, &audio_menu),
+        "tray-restart" => {
+            platform_menu.request_restart(app, &audio_menu, &desktop_menu);
+        }
+        "tray-quit" => platform_menu.request_quit(app, &audio_menu, &desktop_menu),
         _ => {}
     });
 
@@ -336,6 +351,15 @@ pub fn show_or_recreate_main_window(app: &AppHandle, desktop_state: &DesktopStat
     false
 }
 
+pub fn save_main_window_bounds_from_app(
+    app: &AppHandle,
+    desktop_state: &DesktopStateService,
+) {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        save_main_window_bounds(&win.as_ref().window(), desktop_state);
+    }
+}
+
 pub fn save_main_window_bounds(
     window: &tauri::Window,
     desktop_state: &DesktopStateService,
@@ -364,4 +388,17 @@ pub fn save_main_window_bounds(
 
 pub fn emit_desktop_command(app: &AppHandle, command: &str) {
     let _ = app.emit("sonavi://desktop-command", command);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_controller_tracks_quitting_flag() {
+        let controller = PlatformController::new();
+        assert!(!controller.is_quitting());
+        controller.mark_quitting();
+        assert!(controller.is_quitting());
+    }
 }

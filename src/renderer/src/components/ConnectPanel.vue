@@ -68,7 +68,7 @@ async function connectProfile(profile: SavedConnectionProfile): Promise<void> {
   isRestoring.value = true
   profileActionId.value = profile.id
   statusKind.value = 'idle'
-  statusMessage.value = '正在使用系统加密保存的账号连接…'
+  statusMessage.value = '正在使用本地加密保存的账号连接…'
   try {
     const result = await connectSavedConnection(profile.id)
     if (!result.ok) {
@@ -80,7 +80,7 @@ async function connectProfile(profile: SavedConnectionProfile): Promise<void> {
       return
     }
     statusKind.value = 'success'
-    statusMessage.value = '已使用系统加密保存的账号重新连接。'
+    statusMessage.value = '已使用本地加密保存的账号重新连接。'
     emit('connected', result)
   } catch {
     showErrorToast('无法验证重新连接结果，请重新启动 Sonavi。', {
@@ -144,9 +144,9 @@ async function submitConnection(): Promise<void> {
     const serverName = result.server.serverType ?? 'Subsonic 服务器'
     const persistenceMessage =
       result.credentialPersistence === 'encrypted'
-        ? '凭据已使用系统加密保存。'
+        ? '凭据已使用本地加密保存。'
         : result.credentialPersistence === 'session-only'
-          ? '系统加密存储不可用，本次会话可用，未写入明文。'
+          ? '本地加密存储不可用，本次会话可用，未写入明文。'
           : '凭据仅用于本次会话。'
 
     statusKind.value = 'success'
@@ -204,7 +204,7 @@ onMounted(() => {
         <h2 id="saved-connections-title">{{ t('已保存服务器') }}</h2>
         <span>{{ savedProfiles.length }} / 20</span>
       </div>
-      <p v-if="profilesLoading" class="field-note">{{ t('正在读取系统加密保存的账号…') }}</p>
+      <p v-if="profilesLoading" class="field-note">{{ t('正在读取本地加密保存的账号…') }}</p>
       <ul v-else class="saved-connections-list">
         <li v-for="profile in savedProfiles" :key="profile.id">
           <div class="saved-connection-copy">
@@ -299,7 +299,7 @@ onMounted(() => {
     <ConfirmationDialog
       :open="deleteCandidate !== null"
       :title="t('删除已保存服务器？')"
-      :description="deleteCandidate ? t('将删除 {server} 的系统加密凭据，不会修改服务器数据。', { server: deleteCandidate.serverUrl }) : ''"
+      :description="deleteCandidate ? t('将删除 {server} 的本地加密凭据，不会修改服务器数据。', { server: deleteCandidate.serverUrl }) : ''"
       :confirm-label="t('删除服务器')"
       :busy="profileActionId !== null"
       @update:open="(open) => { if (!open) deleteCandidate = null }"

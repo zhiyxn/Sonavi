@@ -19,6 +19,7 @@ export default tseslint.config(
   ...vue.configs['flat/recommended'],
   {
     files: [
+      'scripts/**/*.mjs',
       'tests/**/*.{ts,mjs}',
       'vite.config.ts',
       'vitest.config.ts'

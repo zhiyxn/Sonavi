@@ -27,7 +27,7 @@ Sonavi 从第一版开始正式、同等支持 Windows 与 macOS：
 
 - 保持 Tauri 严格 CSP（`default-src 'none'`）、禁用 `withGlobalTauri`、最小 capabilities 权限与受限 command 白名单。
 - bridge 仅暴露明确业务方法；Rust 后端校验参数、会话与权限，不提供任意 URL 请求或任意文件系统能力。
-- 凭据只由 Rust 后端管理，通过系统原生密钥库（macOS Keychain / Windows Credential Manager）加密保存；不可用或保存失败时不回退明文。
+- 凭据只由 Rust 后端管理，通过应用数据目录中的本地 `AES-256-GCM` 加密库（`0600` 权限，不调用系统钥匙串）加密保存；不可用或保存失败时不回退明文。
 - 禁止在代码、renderer store、localStorage、日志、认证 URL 中保存或输出密码、认证 token、salt/token 组合、Cookie 或 Authorization。
 - 不关闭 TLS/证书验证，不放宽 CSP 或安全设置解决兼容性问题。
 - 音频必须通过有界分块流式传输，不得整首读入内存或 Base64 经 IPC。

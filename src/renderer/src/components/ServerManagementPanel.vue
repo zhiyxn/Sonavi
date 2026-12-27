@@ -164,7 +164,7 @@ onMounted(() => { void refreshProfiles() })
     <ConfirmationDialog
       :open="deleteCandidate !== null"
       :title="t('删除已保存服务器？')"
-      :description="deleteCandidate ? t('将删除 {server} 的系统加密凭据，不会修改服务器数据。', { server: deleteCandidate.serverUrl }) : ''"
+      :description="deleteCandidate ? t('将删除 {server} 的本地加密凭据，不会修改服务器数据。', { server: deleteCandidate.serverUrl }) : ''"
       :confirm-label="t('删除服务器')"
       :busy="deletingId !== null"
       @update:open="(open) => { if (!open) deleteCandidate = null }"

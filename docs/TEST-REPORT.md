@@ -1000,3 +1000,35 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 - 实机复测结果（macOS 13.7.8 Intel x64）：用户清空封面缓存并完成点播、seek、连切、歌词、scrobble、关窗释放 WebView 后台播放与 Dock 重建窗口全流程，导出 Schema v6 日志共 138 条、**0 错误**；封面全部缩放为 `image/webp`（普遍 15~80 KB，峰值排队 `queueMs` 从 3,305 ms 降至 1,100 ms），重建窗口后直接命中本地封面缓存（`coverCacheHits: 12`）；7 次音频流 7/7 账目对齐（6 次 `cancelled` + 1 首当前播放），无缓冲卡顿。
 - 发现与修复：实机日志暴露 `power.rs` 的 `|| mono_delta > 8.0` 在 macOS 后台 App Nap 合并定时器时会误报 `system-suspend`/`system-resume` 并触发无谓重拉。已改为基于 `detect_sleep_resume` 按平台区分判定：macOS 仅在 `(wall_delta - mono_delta) > 10.0` 时判定真休眠，Windows 将 `mono_delta` 阈值提高至 `25.0s`。
 - 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml --lib` 通过（18/18，新增 macOS App Nap 定时器合并防误报单测）。
+
+## 重启生命周期与窗口位置持久化修复验证（2026-12-27）
+
+- 修复：
+  1. `src-tauri/src/platform/mod.rs`：`PlatformController::request_restart` 从直接硬退出跳过事件循环的 `app.restart()` 改为 Tauri v2 的 `app.request_restart()`，确保 IPC 正常返回并走完 `ExitRequested` → `Exit` → `cleanup_before_exit()`（释放 `tauri-plugin-single-instance` 单实例锁）→ 重启新进程；
+  2. `request_restart` 与 `request_quit` 均通过 `save_main_window_bounds_from_app` 在退出前保存主窗口尺寸/位置；
+  3. `src-tauri/src/lib.rs`：启动/重启完成窗口恢复后调用 `win.show()` 与 `win.set_focus()`，缓解 macOS LaunchServices `/usr/bin/open -n -g` 重启后窗口落在后台的问题。
+- 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml` 通过（19 项 Rust 单元测试 + 1 项端到端集成测试）。
+- 说明：`npm run dev`（`tauri dev`）下重启会因原进程退出而联动终止 Vite 开发服务器，真正完整重启需在打包后的 `.app` / `.exe` 中实机验收（目前仍标为**未验证**）。
+
+## 设置页隐藏详细日志列表、Release 精简日志与 GitHub CI/Release 工作流升级（2026-12-27）
+
+- 变更范围：
+  1. 设置页（`SettingsPanel.vue`、`base.css`、`localization.ts`）：移除连接诊断卡片内的详细日志列表与「刷新」按钮，不再在进入设置页时拉取诊断列表，仅保留脱敏说明与「导出诊断日志」按钮。
+  2. Rust 诊断引擎（`src-tauri/src/diagnostics.rs`）：引入 `DiagnosticProfile::{Full, Lean}`；开发构建（`debug_assertions`）保留 `Full`（200 条 / 256 KiB / 格式化 JSON），Release `tauri build` 默认使用 `Lean`（60 条 / 64 KiB / 单行紧凑 JSON，常规成功封面不占条目但仍通过独立窗口统计 `coverUpstreamP50Ms`/`P95Ms` 与缓存命中率，所有错误/API/音频/宿主生命周期全保留，`runtime.profile` 标明 `"lean"`）。
+  3. GitHub 工作流与跨平台脚本（`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`scripts/tauri-bundle.mjs`）：升级三平台（`Windows x64`、`macOS Intel x64`、`macOS Apple Silicon arm64`）CI 流程（`concurrency`、`timeout-minutes`、`npm audit`、静默 Cargo 进度、构建产物大小与 SHA-256 摘要），新增标签驱动的纯 Tauri v2 `release.yml` 与版本一致性校验/产物归档/SHA256SUMS 生成脚本。
+- 验证结果（macOS 13.7.8 Intel x64 / NVM Node v22.19.0）：
+  - `npm run lint`：通过（0 warning，含 `scripts/tauri-bundle.mjs`）；
+  - `npm run typecheck`：通过；
+  - `npm test`：通过（20 文件 / 107 项，新增设置页隐藏详细日志列表与导出按钮回归）；
+  - `npm run build`：通过；
+  - `node scripts/tauri-bundle.mjs validate-tag v0.1.0-rc.8`：通过；
+  - `cargo test --offline --manifest-path src-tauri/Cargo.toml`：通过（20 项 Rust 单测 + 1 项端到端集成测试，新增 `Lean` 模式精简日志与紧凑导出回归）。
+- 未验证项：远端 GitHub Actions 在 `main` / `v*` 标签的实际执行结果、Windows 11 x64 与 macOS arm64 实机运行（均标为**未验证**）。本轮未创建提交、未推送、未发布。
+
+## 移除系统钥匙串依赖，切换为 Rust 本地 AES-256-GCM 加密凭据库验证（2026-12-27）
+
+- 变更范围：按用户明确选择与 D050 移除 `keyring` 依赖及 `OsKeyringSecretBackend`，在 `src-tauri/src/credentials.rs` 实现 `LocalEncryptedSecretBackend`（`appDataDir` 下随机 256 位主密钥 `credentials.key` + `AES-256-GCM` 每条随机 96 位 Nonce + `profile_id` AAD 认证密文库 `credentials.vault.v1.json`，`0600` 权限原子写入，不写明文）；保留下次打开自动登录与多服务器切换；同步更新 `ConnectPanel.vue`、`ServerManagementPanel.vue`、`localization.ts`、`AGENTS.md` 与 `README.md`。
+- 验证结果（macOS 13.7.8 Intel x64 / NVM Node v22.19.0）：
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 107 项）、`npm run build`：通过；
+  - `cargo test --offline --manifest-path src-tauri/Cargo.toml`：通过（21 项 Rust 单测含本地加密库跨重启自动恢复/无明文/删除清理回归 + 1 项端到端集成测试）。
+- 未验证项：Windows 11 x64 与 macOS arm64 实机验证、本机重启后实机自动登录（均标为**未验证**）。本轮未创建提交、未推送、未发布。

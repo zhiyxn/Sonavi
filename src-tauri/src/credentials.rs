@@ -1,15 +1,22 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use aes_gcm::aead::{Aead, KeyInit, OsRng, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use parking_lot::Mutex;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::models::SavedConnectionProfile;
 
 const MAX_PROFILE_COUNT: usize = 20;
-const KEYRING_SERVICE_NAME: &str = "com.sonavi.desktop.credentials";
 const PROFILE_INDEX_FILE: &str = "credentials.v3.json";
+const VAULT_FILE: &str = "credentials.vault.v1.json";
+const VAULT_KEY_FILE: &str = "credentials.key";
+const VAULT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone)]
 pub struct StoredCredentialInput {
@@ -33,35 +40,195 @@ pub trait SecretBackend: Send + Sync {
     fn delete_secret(&self, profile_id: &str) -> Result<(), String>;
 }
 
-pub struct OsKeyringSecretBackend;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncryptedSecretEntry {
+    nonce: String,
+    ciphertext: String,
+}
 
-impl SecretBackend for OsKeyringSecretBackend {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalCredentialVaultV1 {
+    version: u32,
+    entries: HashMap<String, EncryptedSecretEntry>,
+}
+
+impl Default for LocalCredentialVaultV1 {
+    fn default() -> Self {
+        Self {
+            version: VAULT_VERSION,
+            entries: HashMap::new(),
+        }
+    }
+}
+
+/// Local AES-256-GCM encrypted credential vault stored inside `appDataDir` with owner-only
+/// file permissions (`0600` on Unix). Replaces OS Keychain / Credential Manager so unsigned
+/// macOS builds never trigger repeated Keychain password prompts while still never writing
+/// plaintext passwords to disk.
+pub struct LocalEncryptedSecretBackend {
+    vault_path: PathBuf,
+    key_path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl LocalEncryptedSecretBackend {
+    pub fn new(user_data_dir: PathBuf) -> Self {
+        Self {
+            vault_path: user_data_dir.join(VAULT_FILE),
+            key_path: user_data_dir.join(VAULT_KEY_FILE),
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn load_or_create_key(&self) -> Result<[u8; 32], String> {
+        if let Ok(raw) = std::fs::read(&self.key_path) {
+            if raw.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&raw);
+                return Ok(key);
+            }
+            return Err("local credential key file is corrupted".to_string());
+        }
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        write_atomic_private(&self.key_path, &key)?;
+        Ok(key)
+    }
+
+    fn read_key_if_present(&self) -> Result<Option<[u8; 32]>, String> {
+        match std::fs::read(&self.key_path) {
+            Ok(raw) if raw.len() == 32 => {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&raw);
+                Ok(Some(key))
+            }
+            Ok(_) => Err("local credential key file is corrupted".to_string()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("failed to read local credential key: {err}")),
+        }
+    }
+
+    fn read_vault(&self) -> Result<LocalCredentialVaultV1, String> {
+        match std::fs::read_to_string(&self.vault_path) {
+            Ok(raw) => {
+                let parsed: LocalCredentialVaultV1 = serde_json::from_str(&raw)
+                    .map_err(|e| format!("invalid local credential vault: {e}"))?;
+                if parsed.version != VAULT_VERSION {
+                    return Err("unsupported local credential vault version".to_string());
+                }
+                Ok(parsed)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(LocalCredentialVaultV1::default())
+            }
+            Err(err) => Err(format!("failed to read local credential vault: {err}")),
+        }
+    }
+
+    fn write_vault(&self, vault: &LocalCredentialVaultV1) -> Result<(), String> {
+        if vault.entries.is_empty() {
+            match std::fs::remove_file(&self.vault_path) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => return Err(format!("failed to remove empty vault: {err}")),
+            }
+        }
+        let json = serde_json::to_string(vault).map_err(|e| e.to_string())?;
+        write_atomic_private(&self.vault_path, json.as_bytes())
+    }
+}
+
+impl SecretBackend for LocalEncryptedSecretBackend {
     fn set_secret(&self, profile_id: &str, password: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE_NAME, profile_id)
-            .map_err(|e| format!("keyring init error: {e}"))?;
-        entry
-            .set_password(password)
-            .map_err(|e| format!("keyring store error: {e}"))
+        let _guard = self.lock.lock();
+        let key = self.load_or_create_key()?;
+        let cipher = Aes256Gcm::new_from_slice(&key)
+            .map_err(|e| format!("failed to initialize local vault cipher: {e}"))?;
+        let mut nonce_bytes = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let ciphertext = cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: password.as_bytes(),
+                    aad: profile_id.as_bytes(),
+                },
+            )
+            .map_err(|_| "failed to encrypt credential".to_string())?;
+
+        let mut vault = self.read_vault().unwrap_or_default();
+        vault.entries.insert(
+            profile_id.to_string(),
+            EncryptedSecretEntry {
+                nonce: BASE64.encode(nonce_bytes),
+                ciphertext: BASE64.encode(ciphertext),
+            },
+        );
+        self.write_vault(&vault)
     }
 
     fn get_secret(&self, profile_id: &str) -> Result<Option<String>, String> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE_NAME, profile_id)
-            .map_err(|e| format!("keyring init error: {e}"))?;
-        match entry.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("keyring read error: {e}")),
+        let _guard = self.lock.lock();
+        let Some(key) = self.read_key_if_present()? else {
+            return Ok(None);
+        };
+        let vault = self.read_vault()?;
+        let Some(entry) = vault.entries.get(profile_id) else {
+            return Ok(None);
+        };
+        let nonce_bytes = BASE64
+            .decode(&entry.nonce)
+            .map_err(|_| "corrupted vault nonce".to_string())?;
+        if nonce_bytes.len() != 12 {
+            return Err("invalid vault nonce length".to_string());
         }
+        let ciphertext = BASE64
+            .decode(&entry.ciphertext)
+            .map_err(|_| "corrupted vault ciphertext".to_string())?;
+        let cipher = Aes256Gcm::new_from_slice(&key)
+            .map_err(|e| format!("failed to initialize local vault cipher: {e}"))?;
+        let plaintext = cipher
+            .decrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &ciphertext,
+                    aad: profile_id.as_bytes(),
+                },
+            )
+            .map_err(|_| "credential authentication failed".to_string())?;
+        String::from_utf8(plaintext)
+            .map(Some)
+            .map_err(|_| "credential plaintext is not valid UTF-8".to_string())
     }
 
     fn delete_secret(&self, profile_id: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE_NAME, profile_id)
-            .map_err(|e| format!("keyring init error: {e}"))?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("keyring delete error: {e}")),
+        let _guard = self.lock.lock();
+        let mut vault = self.read_vault()?;
+        if vault.entries.remove(profile_id).is_some() {
+            self.write_vault(&vault)?;
         }
+        Ok(())
     }
+}
+
+fn write_atomic_private(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        e.to_string()
+    })
 }
 
 #[derive(Default)]
@@ -131,10 +298,10 @@ pub struct CredentialStore {
 }
 
 impl CredentialStore {
-    pub fn new_os(user_data_dir: PathBuf) -> Self {
+    pub fn new_local(user_data_dir: PathBuf) -> Self {
         Self {
             index_path: user_data_dir.join(PROFILE_INDEX_FILE),
-            backend: Box::new(OsKeyringSecretBackend),
+            backend: Box::new(LocalEncryptedSecretBackend::new(user_data_dir)),
             lock: Mutex::new(()),
         }
     }
@@ -280,23 +447,8 @@ impl CredentialStore {
     }
 
     fn write_index(&self, index: &CredentialIndexV3) -> Result<(), String> {
-        if let Some(parent) = self.index_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let temp = self
-            .index_path
-            .with_extension(format!("{}.tmp", Uuid::new_v4()));
         let json = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
-        std::fs::write(&temp, json).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&temp, &self.index_path).map_err(|e| {
-            let _ = std::fs::remove_file(&temp);
-            e.to_string()
-        })
+        write_atomic_private(&self.index_path, json.as_bytes())
     }
 }
 
@@ -357,5 +509,40 @@ mod tests {
         );
         assert!(failed.is_none());
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn local_encrypted_vault_persists_across_restarts_without_plaintext_or_keychain() {
+        let dir = tempdir().unwrap();
+        let store1 = CredentialStore::new_local(dir.path().to_path_buf());
+        let saved = store1
+            .save(
+                &StoredCredentialInput {
+                    server_url: "https://music.example.com".to_string(),
+                    username: "alice".to_string(),
+                    password: "my-top-secret-passphrase!".to_string(),
+                },
+                None,
+            )
+            .unwrap();
+
+        let index_disk = std::fs::read_to_string(dir.path().join(PROFILE_INDEX_FILE)).unwrap();
+        let vault_disk = std::fs::read_to_string(dir.path().join(VAULT_FILE)).unwrap();
+        assert!(!index_disk.contains("my-top-secret-passphrase!"));
+        assert!(!vault_disk.contains("my-top-secret-passphrase!"));
+        assert!(dir.path().join(VAULT_KEY_FILE).exists());
+
+        // Fresh store simulates next app launch auto-login restore without any OS keychain call
+        let store2 = CredentialStore::new_local(dir.path().to_path_buf());
+        let restored = store2.load(None).unwrap();
+        assert_eq!(restored.id, saved.id);
+        assert_eq!(restored.server_url, "https://music.example.com");
+        assert_eq!(restored.username, "alice");
+        assert_eq!(restored.password, "my-top-secret-passphrase!");
+
+        // Deleting last profile cleans up vault file
+        assert!(store2.delete(&saved.id));
+        assert!(store2.load(None).is_none());
+        assert!(!dir.path().join(VAULT_FILE).exists());
     }
 }
