@@ -7,7 +7,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::audio::{AudioEngineState, NativeAudioEngine, PlayerSnapshot};
@@ -17,6 +17,7 @@ use crate::network::NetworkPolicyService;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const TRAY_ID: &str = "sonavi-tray";
+const TRAY_SHOW_MENU_ON_LEFT_CLICK: bool = true;
 
 pub struct PlatformController {
     quitting: AtomicBool,
@@ -239,47 +240,26 @@ pub fn setup_tray(
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("Sonavi")
-        .show_menu_on_left_click(false);
+        .show_menu_on_left_click(TRAY_SHOW_MENU_ON_LEFT_CLICK);
 
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
 
-    let audio_menu = audio.clone();
-    let platform_menu = platform.clone();
-    let desktop_menu = desktop_state.clone();
-    let diag_menu = diagnostics.clone();
-    let net_menu = network_policy.clone();
     builder = builder.on_menu_event(move |app, event| match event.id().as_ref() {
         "tray-show" => {
-            if show_or_recreate_main_window(app, &desktop_menu) {
-                diag_menu.record_lifecycle_event("window-recreated", net_menu.get_proxy_mode());
+            if show_or_recreate_main_window(app, &desktop_state) {
+                diagnostics.record_lifecycle_event("window-recreated", network_policy.get_proxy_mode());
             }
         }
-        "tray-toggle" => audio_menu.toggle(),
-        "tray-prev" => audio_menu.previous(),
-        "tray-next" => audio_menu.next(),
+        "tray-toggle" => audio.toggle(),
+        "tray-prev" => audio.previous(),
+        "tray-next" => audio.next(),
         "tray-restart" => {
-            platform_menu.request_restart(app, &audio_menu, &desktop_menu);
+            platform.request_restart(app, &audio, &desktop_state);
         }
-        "tray-quit" => platform_menu.request_quit(app, &audio_menu, &desktop_menu),
+        "tray-quit" => platform.request_quit(app, &audio, &desktop_state),
         _ => {}
-    });
-
-    let desktop_click = desktop_state.clone();
-    let diag_click = diagnostics;
-    let net_click = network_policy;
-    builder = builder.on_tray_icon_event(move |tray, event| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            if show_or_recreate_main_window(tray.app_handle(), &desktop_click) {
-                diag_click.record_lifecycle_event("window-recreated", net_click.get_proxy_mode());
-            }
-        }
     });
 
     builder.build(app)?;
@@ -400,5 +380,10 @@ mod tests {
         assert!(!controller.is_quitting());
         controller.mark_quitting();
         assert!(controller.is_quitting());
+    }
+
+    #[test]
+    fn tray_icon_opens_menu_on_left_click() {
+        assert!(TRAY_SHOW_MENU_ON_LEFT_CLICK);
     }
 }
