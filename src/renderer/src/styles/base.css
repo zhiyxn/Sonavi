@@ -238,6 +238,7 @@ button.nav-item {
   grid-row: 1;
   min-width: 0;
   overflow: auto;
+  overflow-anchor: none;
   background: var(--sonavi-canvas);
 }
 
@@ -391,12 +392,20 @@ button.nav-item {
 
 .album-card-art {
   position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
   overflow: hidden;
   border: 1px solid var(--sonavi-border-subtle);
   border-radius: 12px;
   background: var(--sonavi-subtle);
   box-shadow: var(--sonavi-shadow-cover);
   transition: box-shadow 180ms ease;
+}
+
+.album-card-art > :not(.album-card-art-overlay) {
+  width: 100%;
+  height: 100%;
 }
 
 .album-card:hover .album-card-art {

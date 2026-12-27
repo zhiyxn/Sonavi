@@ -96,6 +96,7 @@ onBeforeUnmount(stopLoading)
   <span
     v-else
     ref="target"
+    class="block"
     :class="placeholderClass"
     aria-hidden="true"
   />

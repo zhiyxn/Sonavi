@@ -12,6 +12,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::audio::{AudioEngineState, NativeAudioEngine, PlayerSnapshot};
 use crate::desktop_state::{DesktopStateService, PersistedWindowState};
+use crate::diagnostics::NetworkDiagnosticRecorder;
+use crate::network::NetworkPolicyService;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const TRAY_ID: &str = "sonavi-tray";
@@ -207,6 +209,8 @@ pub fn setup_tray(
     desktop_state: Arc<DesktopStateService>,
     audio: Arc<NativeAudioEngine>,
     platform: Arc<PlatformController>,
+    diagnostics: Arc<NetworkDiagnosticRecorder>,
+    network_policy: Arc<NetworkPolicyService>,
 ) -> tauri::Result<()> {
     let lang = desktop_state.get_preferences().language;
     let status = audio.desktop_status();
@@ -231,9 +235,13 @@ pub fn setup_tray(
     let audio_menu = audio.clone();
     let platform_menu = platform.clone();
     let desktop_menu = desktop_state.clone();
+    let diag_menu = diagnostics.clone();
+    let net_menu = network_policy.clone();
     builder = builder.on_menu_event(move |app, event| match event.id().as_ref() {
         "tray-show" => {
-            show_or_recreate_main_window(app, &desktop_menu);
+            if show_or_recreate_main_window(app, &desktop_menu) {
+                diag_menu.record_lifecycle_event("window-recreated", net_menu.get_proxy_mode());
+            }
         }
         "tray-toggle" => audio_menu.toggle(),
         "tray-prev" => audio_menu.previous(),
@@ -244,6 +252,8 @@ pub fn setup_tray(
     });
 
     let desktop_click = desktop_state.clone();
+    let diag_click = diagnostics;
+    let net_click = network_policy;
     builder = builder.on_tray_icon_event(move |tray, event| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
@@ -251,7 +261,9 @@ pub fn setup_tray(
             ..
         } = event
         {
-            show_or_recreate_main_window(tray.app_handle(), &desktop_click);
+            if show_or_recreate_main_window(tray.app_handle(), &desktop_click) {
+                diag_click.record_lifecycle_event("window-recreated", net_click.get_proxy_mode());
+            }
         }
     });
 
@@ -283,12 +295,13 @@ pub fn refresh_tray_menu(
 
 /// Shows the existing main window, or **recreates** a fresh WebView window if it was destroyed
 /// on close-to-background (keeping idle/background playback at ~15–30 MB RAM!).
-pub fn show_or_recreate_main_window(app: &AppHandle, desktop_state: &DesktopStateService) {
+/// Returns `true` when a new WebView window was recreated.
+pub fn show_or_recreate_main_window(app: &AppHandle, desktop_state: &DesktopStateService) -> bool {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        return;
+        return false;
     }
 
     let persisted = desktop_state.get_window_state();
@@ -318,7 +331,9 @@ pub fn show_or_recreate_main_window(app: &AppHandle, desktop_state: &DesktopStat
             let _ = win.maximize();
         }
         let _ = win.set_focus();
+        return true;
     }
+    false
 }
 
 pub fn save_main_window_bounds(

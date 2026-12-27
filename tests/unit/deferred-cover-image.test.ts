@@ -37,6 +37,7 @@ describe('按可见性加载封面', () => {
     await wrapper.vm.$nextTick()
     await Promise.resolve()
     expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('span').classes()).toContain('block')
     expect(observe).toHaveBeenCalledOnce()
     callback?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
     await wrapper.vm.$nextTick()

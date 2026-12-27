@@ -534,3 +534,16 @@ rc.8 本地从锁文件重新执行 `npm ci` 后，Electron 44.3.0 尚未安装�
 1. 删除 `src/main/`、`src/preload/`、`scripts/`（Electron 打包校验脚本）、`tests/e2e/electron-smoke.mjs`、仅测试 Electron 主进程的 18 个旧单元测试、`electron.vite.config.ts`、`electron-builder.yml`、`tsconfig.node.json`、`build/entitlements.mac*.plist` 及旧 `.github/workflows/release.yml`。
 2. `package.json` 移除 `electron`、`electron-builder`、`electron-vite`、`playwright-core` 依赖，统一收口为纯 Tauri v2 + Vite + Vue 3 脚本；`.github/workflows/ci.yml` 切换为三目标 Tauri 跨平台验证流水线（Windows x64、macOS Intel x64、macOS arm64）并监听 `main` 分支。
 3. 历史 Electron `v0.1.0-rc.8` 版本仍完整保存在 Git 标签与远端历史中，无需在工作区继续保留双套后端。
+
+## D049：面向 Tauri v2 + Rust 原生音频引擎的脱敏诊断体系（Schema v6）
+
+- 日期：2026-12-27
+- 状态：已接受；取代 D035/P19 的 Electron Schema v5 诊断结构
+
+基于用户真实 macOS 导出日志复盘，旧版 Schema v5 沿用 Electron/HTMLAudioElement 视角，存在 32 MiB 响应字节截断大体积 FLAC、音频流缺少 `responseHeadersMs`（TTFB）、Rust `symphonia` 解码与 `cpal` 音频设备状态完全不可见、`search3` 500 首大页与普通搜索无法区分、封面磁盘缓存命中/未命中与 5 MiB 超限缺失统计，以及 Tauri 关窗销毁/重建 WebView 与休眠唤醒生命周期不可见等盲区。
+
+新架构下诊断体系升级为 **Schema v6**：
+1. **顶层元信息与聚合摘要**：导出 JSON 新增 `runtime`（`host: "tauri-v2-rust"`、`platform`、`arch`、`appVersion`）与 `summary`（总条目/错误条目、封面缓存命中/未命中次数、音频流打开/回退转码/自动恢复/设备重建次数、WebView 销毁/重建次数、API 与封面上游耗时 P50/P95）。
+2. **新增三类原生阶段与错误分类**：阶段扩展为 8 类，新增 `audio-decode`（`symphonia` 探测、解码就绪、回退转码、自动恢复、缓冲看门狗超时）、`audio-output`（`cpal` 音频设备初始化失败与热插拔重建）和 `desktop-lifecycle`（`window-closed-background`、`window-recreated`、`system-suspend`、`system-resume`、`proxy-reset`）；错误分类新增 `decode` 与 `audio-device`。
+3. **补齐关键性能指标与 1 GiB 字节上限**：`responseBytes` 上限由 32 MiB 放宽至 1 GiB（完整记录 24-bit/192kHz Hi-Res FLAC）；`BoundedRangeStream` 与 `CoverProtocolService` 均记录精确 `responseHeadersMs`（TTFB）与封面 5 MiB 超限诊断。
+4. **白名单 `requestContext` 与零敏感信息红线不变**：仅放行三种严格正则/解析白名单格式：`getAlbumList2`（`listType/page/size`）、`search3`（`kind/offset/count/hasQuery`，绝不记录查询关键词）与 `audio-decode`/`audio-output`（`src=<rate>Hz/<ch>ch,out=<rate>Hz/<ch>ch,seekable=<bool>`，绝不记录音频设备名称或歌曲信息）。仍保持 200 条与 256 KiB 导出上限，禁止记录 URL、主机名、账号、凭据、token、salt、Cookie、资源 ID、本地路径、音频设备名或响应正文。

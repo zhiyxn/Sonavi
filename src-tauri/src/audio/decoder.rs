@@ -10,7 +10,7 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::audio::stream::BoundedRangeStream;
-use crate::diagnostics::NetworkDiagnosticRecorder;
+use crate::diagnostics::{DiagnosticRecordInput, NetworkDiagnosticRecorder};
 use crate::models::ProxyMode;
 
 const MAX_PCM_BUFFER_SAMPLES: usize = 65_536; // ~0.34s @ 48kHz stereo (~256 KiB RAM)
@@ -129,6 +129,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
     let gen_id = cfg.generation_id;
     let ctrl = cfg.control.clone();
     let emit = |ev: DecodeEvent| (cfg.on_event)(ev);
+    let job_started = Instant::now();
 
     let stream = match BoundedRangeStream::open(
         cfg.client.clone(),
@@ -161,6 +162,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
     };
 
     let mut hint = Hint::new();
+    let seekable = stream.is_seekable();
     let detected_ct = stream
         .content_type()
         .map(|s| s.to_string())
@@ -189,6 +191,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             if ctrl.cancel.is_cancelled() {
                 return;
             }
+            cfg.diagnostics.record(DiagnosticRecordInput {
+                stage: "audio-decode".to_string(),
+                proxy_mode: cfg.proxy_mode,
+                operation: Some("symphonia".to_string()),
+                request_context: None,
+                attempt: None,
+                event: None,
+                status: None,
+                content_type: detected_ct.clone(),
+                response_headers_ms: None,
+                response_bytes: None,
+                queue_ms: None,
+                upstream_ms: None,
+                error_category: "decode".to_string(),
+                error_name: Some("ProbeError".to_string()),
+                error_detail: Some(err.to_string()),
+                duration_ms: job_started.elapsed().as_millis() as u64,
+            });
             emit(DecodeEvent::Error {
                 generation_id: gen_id,
                 reason: "decode",
@@ -205,6 +225,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
     else {
+        cfg.diagnostics.record(DiagnosticRecordInput {
+            stage: "audio-decode".to_string(),
+            proxy_mode: cfg.proxy_mode,
+            operation: Some("symphonia".to_string()),
+            request_context: None,
+            attempt: None,
+            event: None,
+            status: None,
+            content_type: detected_ct.clone(),
+            response_headers_ms: None,
+            response_bytes: None,
+            queue_ms: None,
+            upstream_ms: None,
+            error_category: "decode".to_string(),
+            error_name: Some("NoAudioTrack".to_string()),
+            error_detail: Some("no decodable audio track found".to_string()),
+            duration_ms: job_started.elapsed().as_millis() as u64,
+        });
         emit(DecodeEvent::Error {
             generation_id: gen_id,
             reason: "decode",
@@ -234,6 +272,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                 if ctrl.cancel.is_cancelled() {
                     return;
                 }
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-decode".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("symphonia".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: "decode".to_string(),
+                    error_name: Some("CodecError".to_string()),
+                    error_detail: Some(err.to_string()),
+                    duration_ms: job_started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "decode",
@@ -253,6 +309,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
         match build_cpal_output(pcm_buffer.clone(), ctrl.clone(), device_error.clone()) {
             Ok(res) => res,
             Err(err) => {
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-output".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("cpal".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: "audio-device".to_string(),
+                    error_name: Some("AudioDeviceError".to_string()),
+                    error_detail: Some(err.clone()),
+                    duration_ms: job_started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "device",
@@ -275,6 +349,27 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             decoder.reset();
         }
     }
+
+    cfg.diagnostics.record(DiagnosticRecordInput {
+        stage: "audio-decode".to_string(),
+        proxy_mode: cfg.proxy_mode,
+        operation: Some("symphonia".to_string()),
+        request_context: Some(format!(
+            "src={src_sample_rate}Hz/{src_channels}ch,out={out_sample_rate}Hz/{out_channels}ch,seekable={seekable}"
+        )),
+        attempt: None,
+        event: Some("decode-ready".to_string()),
+        status: None,
+        content_type: detected_ct.clone(),
+        response_headers_ms: None,
+        response_bytes: None,
+        queue_ms: None,
+        upstream_ms: None,
+        error_category: "none".to_string(),
+        error_name: None,
+        error_detail: None,
+        duration_ms: job_started.elapsed().as_millis() as u64,
+    });
 
     emit(DecodeEvent::Ready {
         generation_id: gen_id,
@@ -307,13 +402,53 @@ fn run_decode_job(cfg: DecodeJobConfig) {
         // Handle audio device hot-plug / error by rebuilding once
         if device_error.swap(false, Ordering::SeqCst) {
             drop(output_stream);
+            let rebuild_started = Instant::now();
             match build_cpal_output(pcm_buffer.clone(), ctrl.clone(), device_error.clone()) {
                 Ok((s, sr, ch)) => {
                     output_stream = s;
                     out_sample_rate = sr;
                     out_channels = ch;
+                    cfg.diagnostics.record_audio_device_rebuild();
+                    cfg.diagnostics.record(DiagnosticRecordInput {
+                        stage: "audio-output".to_string(),
+                        proxy_mode: cfg.proxy_mode,
+                        operation: Some("cpal".to_string()),
+                        request_context: Some(format!(
+                            "src={src_sample_rate}Hz/{src_channels}ch,out={out_sample_rate}Hz/{out_channels}ch,seekable={seekable}"
+                        )),
+                        attempt: None,
+                        event: Some("device-rebuild".to_string()),
+                        status: None,
+                        content_type: detected_ct.clone(),
+                        response_headers_ms: None,
+                        response_bytes: None,
+                        queue_ms: None,
+                        upstream_ms: None,
+                        error_category: "none".to_string(),
+                        error_name: None,
+                        error_detail: None,
+                        duration_ms: rebuild_started.elapsed().as_millis() as u64,
+                    });
                 }
                 Err(err) => {
+                    cfg.diagnostics.record(DiagnosticRecordInput {
+                        stage: "audio-output".to_string(),
+                        proxy_mode: cfg.proxy_mode,
+                        operation: Some("cpal".to_string()),
+                        request_context: None,
+                        attempt: None,
+                        event: None,
+                        status: None,
+                        content_type: detected_ct.clone(),
+                        response_headers_ms: None,
+                        response_bytes: None,
+                        queue_ms: None,
+                        upstream_ms: None,
+                        error_category: "audio-device".to_string(),
+                        error_name: Some("AudioDeviceError".to_string()),
+                        error_detail: Some(err.clone()),
+                        duration_ms: rebuild_started.elapsed().as_millis() as u64,
+                    });
                     emit(DecodeEvent::Error {
                         generation_id: gen_id,
                         reason: "device",
@@ -358,6 +493,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
         }
         if let Some(started) = buffer_started_at {
             if started.elapsed() >= Duration::from_secs(30) {
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-decode".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("symphonia".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: "timeout".to_string(),
+                    error_name: Some("BufferWatchdogTimeout".to_string()),
+                    error_detail: Some("audio buffering exceeded 30s".to_string()),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "buffer-timeout",
@@ -436,6 +589,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             Err(SymphoniaError::IoError(ref err))
                 if err.kind() == std::io::ErrorKind::TimedOut =>
             {
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-decode".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("symphonia".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: "timeout".to_string(),
+                    error_name: Some("BufferTimeout".to_string()),
+                    error_detail: Some("audio stream read timed out".to_string()),
+                    duration_ms: job_started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "buffer-timeout",
@@ -454,6 +625,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                     drop(output_stream);
                     return;
                 }
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-decode".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("symphonia".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: "broken-stream".to_string(),
+                    error_name: Some("PacketReadError".to_string()),
+                    error_detail: Some(err.to_string()),
+                    duration_ms: job_started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "stream",
@@ -481,6 +670,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                     drop(output_stream);
                     return;
                 }
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-decode".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("symphonia".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: "decode".to_string(),
+                    error_name: Some("DecodeError".to_string()),
+                    error_detail: Some(err.to_string()),
+                    duration_ms: job_started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "decode",

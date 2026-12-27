@@ -106,7 +106,10 @@ const stageLabels = computed(() => ({
   cover: t('封面'),
   'audio-original': t('原始音频'),
   'audio-transcode': t('转码音频'),
-  'playback-buffer': t('播放缓冲')
+  'audio-decode': t('音频解码'),
+  'audio-output': t('音频输出'),
+  'playback-buffer': t('播放缓冲'),
+  'desktop-lifecycle': t('桌面宿主')
 } as const))
 
 onMounted(async () => {

@@ -966,3 +966,37 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 | `cargo check --offline --manifest-path src-tauri/Cargo.toml` | 通过 | Rust 宿主编译校验通过 |
 
 - 未验证项：本机 Tauri 实机窗口目视验收、真实音乐库大封面墙人工体验、Windows 11 x64 与 macOS Apple Silicon arm64 实机渲染验收（均标为**未验证**）。本轮未创建提交、未推送、未发布。
+
+## README 清理与 Tauri v2 + Rust 脱敏诊断重构验证（Schema v6，2026-12-27）
+
+- 范围：移除 `README.md` 中的“感谢 LINUX DO”段落并更新为纯 Tauri v2 + Rust 架构说明；按 D049 将脱敏诊断体系从旧 Electron Schema v5 重构为 Tauri v2 + Rust 原生架构 Schema v6（新增 `runtime` 与 `summary` P50/P95 聚合摘要、1 GiB `responseBytes` 上限、`audio-decode` / `audio-output` / `desktop-lifecycle` 三类原生阶段、`search3` 与音频采样率白名单 `requestContext`、封面缓存命中/未命中与 5 MiB 超限统计、音频流与封面 TTFB `responseHeadersMs`、前端设置页阶段标签与中英文词条同步）。
+- 环境：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0（npm 10.9.3）、Rust/Cargo 工具链。
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.web.json`、`tsconfig.test.json` 全部通过 |
+| `npm test` | 通过 | 20 个测试文件、105 项全部通过（含中英文全量词条校验与 Zod Schema 校验） |
+| `npm run build` | 通过 | Vite 7 构建 `dist-renderer/` 通过 |
+| `cargo test --offline --manifest-path src-tauri/Cargo.toml --lib` | 通过 | 17/17 Rust 单元测试通过（新增 Schema v6 导出结构、计数器、85 MB FLAC 字节不截断及 3 类白名单 `requestContext` 校验回归；注：沙箱阻止 `/var/db/xcode_select_link`，在获准使用本机桌面编译环境后通过） |
+| `cargo test --offline --manifest-path src-tauri/Cargo.toml --test subsonic_and_audio_integration` | 通过 | 端到端集成测试通过，验证真实导出 JSON 的 `schemaVersion=6`、`runtime.host="tauri-v2-rust"`、`coverCacheHits/Misses`、`audioStreams`、`apiP50Ms`、`coverUpstreamP50Ms`、`search3` 白名单上下文以及封面/音频 `responseHeadersMs` |
+
+- 未验证项：用户本机真实 Tauri 运行后导出的新 Schema v6 诊断日志复查、Windows 11 x64 与 macOS 13+ Apple Silicon arm64 实机运行验证（均标为**未验证**）。本轮未创建提交、未推送、未发布。
+
+## 切回专辑列表页滚动乱跳修复验证（2026-12-27）
+
+- 根因：EchoBox UI 重构后，`.album-card-art` 缺少 `display: block; width: 100%; aspect-ratio: 1;`，且 `DeferredCoverImage` 的占位 `<span>` 缺少 `block` 类导致行内空元素高度为 0px；离开专辑页再返回时 `<KeepAlive>` `onDeactivated` 将封面重置为占位 `<span>`，整页卡片坍塌后在滚动中逐行暴涨 ~200px 引发剧烈布局抖动与滚动乱跳；同时 `App.vue` 切页过渡期的 `@scroll.passive` 未屏蔽浏览器 clamp 滚动事件，可能覆盖目标页已保存的 `scrollTop`。
+- 修复：`base.css` 为 `.album-card-art` 固定 1:1 尺寸、为 `.workspace` 关闭 `overflow-anchor`；`DeferredCoverImage.vue` 占位 `<span>` 固定 `block`；`App.vue` 通过 `transitionWorkspaceView` 在切页与 `nextTick` 恢复期间锁定滚动记录。
+- 验证：`npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 107 项，新增样式规则、占位 `block` 与「艺人 → 专辑详情 → 返回 → 专辑列表」滚动位置回归）与 `npm run build` 全部通过。待实机页面复测确认。
+
+## Schema v6 实机日志暴露的封面超限与音频流异步阻塞修复（2026-12-27）
+
+- 触发证据：用户实机导出 Schema v6 日志（143 条、6 错误）暴露两处根因：① `getCoverArt` 未传标准 `size` 参数导致服务端返回 3~6 MiB 原始 PNG，6 张封面触发 5 MiB 上限 502 失败并推高队列延迟至 3,305 ms；② `BoundedRangeStream` 在 `tokio::spawn` 中使用同步阻塞 `std::sync::mpsc::sync_channel`，背压满时阻塞 Tokio 工作线程且在切歌销毁 `rx` 时跳过 `cancelled` 终态诊断。
+- 修复：`src-tauri/src/cover.rs` 增加标准 `size=600` 参数并将单张封面安全上限提升至 `12 MiB`；`src-tauri/src/audio/stream.rs` 切换为 `tokio::sync::mpsc::channel(16)` + `biased` `tokio::select!`，异步侧不阻塞工作线程、取消唤醒零延迟并确保任何切歌取消路径都记录单一 `cancelled` 终态。
+- 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml` 通过（17 项 Rust 单元测试 + 1 项集成测试，新增断言验证 `getCoverArt` 携带 `size=600` 且背压中的音频流被取消时准确记录带 `responseHeadersMs` 的 `cancelled` 诊断）。待实机复测确认封面 0 失败与队列延迟显著下降。
+
+## 实机复测 Schema v6 验证与 macOS App Nap 误报修复（2026-12-27）
+
+- 实机复测结果（macOS 13.7.8 Intel x64）：用户清空封面缓存并完成点播、seek、连切、歌词、scrobble、关窗释放 WebView 后台播放与 Dock 重建窗口全流程，导出 Schema v6 日志共 138 条、**0 错误**；封面全部缩放为 `image/webp`（普遍 15~80 KB，峰值排队 `queueMs` 从 3,305 ms 降至 1,100 ms），重建窗口后直接命中本地封面缓存（`coverCacheHits: 12`）；7 次音频流 7/7 账目对齐（6 次 `cancelled` + 1 首当前播放），无缓冲卡顿。
+- 发现与修复：实机日志暴露 `power.rs` 的 `|| mono_delta > 8.0` 在 macOS 后台 App Nap 合并定时器时会误报 `system-suspend`/`system-resume` 并触发无谓重拉。已改为基于 `detect_sleep_resume` 按平台区分判定：macOS 仅在 `(wall_delta - mono_delta) > 10.0` 时判定真休眠，Windows 将 `mono_delta` 阈值提高至 `25.0s`。
+- 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml --lib` 通过（18/18，新增 macOS App Nap 定时器合并防误报单测）。

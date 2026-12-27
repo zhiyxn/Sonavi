@@ -141,6 +141,12 @@ async fn start_mock_subsonic_server(
                     .to_string();
                     write_json(&mut socket, &body).await;
                 } else if path.starts_with("/rest/getCoverArt.view") {
+                    let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).unwrap();
+                    let requested_size = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "size")
+                        .map(|(_, v)| v.into_owned());
+                    assert_eq!(requested_size.as_deref(), Some("600"));
                     hits.fetch_add(1, Ordering::SeqCst);
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -149,6 +155,19 @@ async fn start_mock_subsonic_server(
                     let _ = socket.write_all(header.as_bytes()).await;
                     let _ = socket.write_all(&png).await;
                 } else if path.starts_with("/rest/stream.view") {
+                    if path.contains("id=slow") {
+                        // Slow infinite stream to verify cancellation records a cancelled diagnostic without blocking Tokio
+                        let header = "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-99999999/100000000\r\nContent-Length: 100000000\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let chunk = vec![0u8; 64 * 1024];
+                        for _ in 0..64 {
+                            if socket.write_all(&chunk).await.is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                        return;
+                    }
                     let total = wav.len();
                     let start = range_header
                         .as_deref()
@@ -401,4 +420,74 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
         }
         sonavi_lib::models::ApiResult::Ok { .. } => panic!("expected invalid-input for track_count > 500"),
     }
+
+    // 5b. Verify cancelling a backpressured audio stream records a cancelled diagnostic cleanly
+    let slow_url = url::Url::parse(&format!(
+        "{base_url}/rest/stream.view?id=slow&format=raw"
+    ))
+    .unwrap();
+    let cancel_token = CancellationToken::new();
+    let rt2 = tokio::runtime::Handle::current();
+    let client2 = policy.http_client();
+    let diag2 = diag.clone();
+    let cancel_clone = cancel_token.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut slow_stream = BoundedRangeStream::open(
+            client2,
+            slow_url,
+            rt2,
+            cancel_clone.clone(),
+            diag2,
+            proxy_mode,
+            false,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let mut first = [0u8; 16];
+        assert_eq!(slow_stream.read(&mut first).unwrap(), 16);
+        cancel_clone.cancel();
+        drop(slow_stream);
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    // 6. Verify Schema v6 redacted diagnostics capture runtime, summary counters, search3 context, cover cache hits, and audio TTFB
+    let exported: serde_json::Value =
+        serde_json::from_str(&diag.export_text("0.1.0-rc.8")).unwrap();
+    assert_eq!(exported["schemaVersion"], 6);
+    assert_eq!(exported["runtime"]["host"], "tauri-v2-rust");
+    assert_eq!(exported["runtime"]["appVersion"], "0.1.0-rc.8");
+    assert_eq!(exported["summary"]["coverCacheHits"], 1);
+    assert_eq!(exported["summary"]["coverCacheMisses"], 1);
+    assert!(exported["summary"]["audioStreams"].as_u64().unwrap() >= 2);
+    assert!(exported["summary"]["apiP50Ms"].is_number());
+    assert!(exported["summary"]["coverUpstreamP50Ms"].is_number());
+
+    let entries = exported["entries"].as_array().unwrap();
+    let has_search3_ctx = entries.iter().any(|e| {
+        e["operation"] == "search3"
+            && e["requestContext"] == "kind=tracks,offset=0,count=500,hasQuery=false"
+    });
+    assert!(has_search3_ctx, "expected sanitized search3 context in diagnostics");
+
+    let has_cover_ttfb = entries.iter().any(|e| {
+        e["stage"] == "cover" && e["responseHeadersMs"].is_number()
+    });
+    assert!(has_cover_ttfb, "expected responseHeadersMs on upstream cover fetch");
+
+    let has_audio_ttfb = entries.iter().any(|e| {
+        e["stage"] == "audio-original" && e["responseHeadersMs"].is_number()
+    });
+    assert!(has_audio_ttfb, "expected responseHeadersMs on audio stream");
+
+    let has_cancelled_audio = entries.iter().any(|e| {
+        e["stage"] == "audio-original"
+            && e["errorCategory"] == "cancelled"
+            && e["responseHeadersMs"].is_number()
+    });
+    assert!(
+        has_cancelled_audio,
+        "expected cancelled audio-original diagnostic when stream is dropped/cancelled mid-transfer"
+    );
 }

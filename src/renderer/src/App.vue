@@ -81,6 +81,7 @@ const selectedAlbumId = computed(() => {
 })
 const workspace = ref<HTMLElement | null>(null)
 const workspaceScrollPositions = new Map<string, number>()
+let restoringWorkspaceScroll = false
 const albumsAlbumPage = ref(1)
 const viewCacheRevision = ref(0)
 const forgetConfirmationOpen = ref(false)
@@ -195,6 +196,7 @@ function workspaceScrollKey(): string {
 }
 
 function rememberWorkspaceScroll(): void {
+  if (restoringWorkspaceScroll) return
   if (workspace.value && activeView.value !== 'settings') {
     workspaceScrollPositions.set(workspaceScrollKey(), workspace.value.scrollTop)
   }
@@ -215,67 +217,78 @@ async function restoreWorkspaceScroll(): Promise<void> {
   }
 }
 
+async function transitionWorkspaceView(mutate: () => void): Promise<void> {
+  rememberWorkspaceScroll()
+  restoringWorkspaceScroll = true
+  try {
+    mutate()
+    await restoreWorkspaceScroll()
+  } finally {
+    restoringWorkspaceScroll = false
+  }
+}
+
 function updateAlbumPage(page: number): void {
   if (activeView.value === 'albums') albumsAlbumPage.value = page
 }
 
 async function navigate(view: ApplicationView): Promise<void> {
-  rememberWorkspaceScroll()
-  activeView.value = view
-  await restoreWorkspaceScroll()
+  await transitionWorkspaceView(() => {
+    activeView.value = view
+  })
 }
 
 async function updateSelectedAlbumId(albumId: string | null): Promise<void> {
-  rememberWorkspaceScroll()
-  if (activeView.value === 'albums') albumsSelectedAlbumId.value = albumId
-  if (activeView.value === 'artists') artistsSelectedAlbumId.value = albumId
-  if (activeView.value === 'favorites') favoritesSelectedAlbumId.value = albumId
-  await restoreWorkspaceScroll()
+  await transitionWorkspaceView(() => {
+    if (activeView.value === 'albums') albumsSelectedAlbumId.value = albumId
+    if (activeView.value === 'artists') artistsSelectedAlbumId.value = albumId
+    if (activeView.value === 'favorites') favoritesSelectedAlbumId.value = albumId
+  })
 }
 
 async function updateSelectedArtistId(artistId: string | null): Promise<void> {
-  rememberWorkspaceScroll()
-  if (activeView.value === 'artists') {
-    artistsSelectedArtistId.value = artistId
-    if (artistId === null) artistsSelectedAlbumId.value = null
-  }
-  if (activeView.value === 'favorites') {
-    favoritesSelectedArtistId.value = artistId
-    if (artistId === null) favoritesSelectedAlbumId.value = null
-  }
-  await restoreWorkspaceScroll()
+  await transitionWorkspaceView(() => {
+    if (activeView.value === 'artists') {
+      artistsSelectedArtistId.value = artistId
+      if (artistId === null) artistsSelectedAlbumId.value = null
+    }
+    if (activeView.value === 'favorites') {
+      favoritesSelectedArtistId.value = artistId
+      if (artistId === null) favoritesSelectedAlbumId.value = null
+    }
+  })
 }
 
 async function openAlbum(albumId: string): Promise<void> {
-  rememberWorkspaceScroll()
-  if (activeView.value === 'favorites') {
-    favoritesSelectedArtistId.value = null
-    favoritesSelectedAlbumId.value = albumId
-  } else {
-    albumsSelectedAlbumId.value = albumId
-    activeView.value = 'albums'
-  }
-  await restoreWorkspaceScroll()
+  await transitionWorkspaceView(() => {
+    if (activeView.value === 'favorites') {
+      favoritesSelectedArtistId.value = null
+      favoritesSelectedAlbumId.value = albumId
+    } else {
+      albumsSelectedAlbumId.value = albumId
+      activeView.value = 'albums'
+    }
+  })
 }
 
 async function openAlbumFromArtist(albumId: string): Promise<void> {
-  rememberWorkspaceScroll()
-  if (activeView.value === 'artists') artistsSelectedAlbumId.value = albumId
-  if (activeView.value === 'favorites') favoritesSelectedAlbumId.value = albumId
-  await restoreWorkspaceScroll()
+  await transitionWorkspaceView(() => {
+    if (activeView.value === 'artists') artistsSelectedAlbumId.value = albumId
+    if (activeView.value === 'favorites') favoritesSelectedAlbumId.value = albumId
+  })
 }
 
 async function openArtist(artistId: string): Promise<void> {
-  rememberWorkspaceScroll()
-  if (activeView.value === 'favorites') {
-    favoritesSelectedArtistId.value = artistId
-    favoritesSelectedAlbumId.value = null
-  } else {
-    artistsSelectedArtistId.value = artistId
-    artistsSelectedAlbumId.value = null
-    activeView.value = 'artists'
-  }
-  await restoreWorkspaceScroll()
+  await transitionWorkspaceView(() => {
+    if (activeView.value === 'favorites') {
+      favoritesSelectedArtistId.value = artistId
+      favoritesSelectedAlbumId.value = null
+    } else {
+      artistsSelectedArtistId.value = artistId
+      artistsSelectedAlbumId.value = null
+      activeView.value = 'artists'
+    }
+  })
 }
 
 function resetSelections(): void {

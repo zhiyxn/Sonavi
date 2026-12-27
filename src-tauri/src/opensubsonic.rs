@@ -1234,6 +1234,30 @@ impl OpenSubsonicClient {
             .saturating_add(params.album_count)
             .saturating_add(params.track_count)
             > 50;
+        let has_query = !params.query.trim().is_empty();
+        let (kind, offset, count) = match (
+            params.track_count > 0,
+            params.album_count > 0,
+            params.artist_count > 0,
+        ) {
+            (true, false, false) => ("tracks", params.track_offset, params.track_count),
+            (false, true, false) => ("albums", params.album_offset, params.album_count),
+            (false, false, true) => ("artists", params.artist_offset, params.artist_count),
+            _ => (
+                "mixed",
+                params
+                    .track_offset
+                    .max(params.album_offset)
+                    .max(params.artist_offset),
+                params
+                    .track_count
+                    .saturating_add(params.album_count)
+                    .saturating_add(params.artist_count)
+                    .clamp(1, 500),
+            ),
+        };
+        let request_context =
+            format!("kind={kind},offset={offset},count={count},hasQuery={has_query}");
         let resp = Self::request_with_limits(
             client,
             diagnostics,
@@ -1252,7 +1276,7 @@ impl OpenSubsonicClient {
                 ("songOffset", params.track_offset.to_string()),
             ],
             Some(cancel),
-            None,
+            Some(request_context),
             None,
             is_large_batch.then_some(LARGE_SEARCH3_TIMEOUT_MS),
             is_large_batch.then_some(LARGE_SEARCH3_RESPONSE_BYTES),

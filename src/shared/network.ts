@@ -36,8 +36,25 @@ export type DiagnosticStage =
   | 'cover'
   | 'audio-original'
   | 'audio-transcode'
+  | 'audio-decode'
+  | 'audio-output'
   | 'playback-buffer'
+  | 'desktop-lifecycle'
+
 export type PlaybackBufferEvent = 'buffer-start' | 'buffer-end'
+
+export type DiagnosticEvent =
+  | PlaybackBufferEvent
+  | 'decode-ready'
+  | 'transcode-fallback'
+  | 'auto-recovery'
+  | 'device-rebuild'
+  | 'window-closed-background'
+  | 'window-recreated'
+  | 'system-suspend'
+  | 'system-resume'
+  | 'proxy-reset'
+
 export type DiagnosticErrorCategory =
   | 'none'
   | 'network'
@@ -48,6 +65,8 @@ export type DiagnosticErrorCategory =
   | 'server-response'
   | 'unexpected-content'
   | 'broken-stream'
+  | 'decode'
+  | 'audio-device'
   | 'cancelled'
   | 'timeout'
 
@@ -56,14 +75,14 @@ export interface NetworkDiagnosticEntry {
   timestamp: string
   stage: DiagnosticStage
   proxyMode: ProxyMode
-  /** 请求的协议端点名（如 getArtists、stream），不含 URL 与参数。 */
+  /** 请求的协议端点名或原生模块名（如 search3、stream、symphonia、cpal），不含 URL 与参数。 */
   operation?: string | undefined
-  /** 仅包含白名单化后的非敏感查询上下文，例如列表类型与页码。 */
+  /** 仅包含白名单化后的非敏感上下文（分页参数或采样率/声道等纯数字参数）。 */
   requestContext?: string | undefined
   /** 当前查询的尝试序号。 */
   attempt?: number | undefined
-  /** 不含曲目身份信息的播放器缓冲状态事件。 */
-  event?: PlaybackBufferEvent | undefined
+  /** 不含曲目身份、路径或设备名的受限生命周期/播放诊断事件。 */
+  event?: DiagnosticEvent | undefined
   status?: number | undefined
   contentType?: string | undefined
   /** 从请求开始到收到响应头的毫秒数；不包含 URL 或身份信息。 */

@@ -917,4 +917,123 @@ describe('共享应用外壳', () => {
     expect(api.connection.forget).toHaveBeenCalledOnce()
     expect(useSessionStore(pinia).connection).toBeNull()
   })
+
+  it('从艺人进入专辑详情并返回后切回专辑列表，保留原滚动位置不被过渡滚动事件覆盖', async () => {
+    const api = installPlatformApi('macos')
+    api.library.listAlbums = vi.fn<SonaviApi['library']['listAlbums']>().mockResolvedValue({
+      ok: true,
+      value: {
+        items: [{
+          id: 'album-list-1',
+          name: '列表专辑',
+          artist: '歌手',
+          songCount: 10,
+          duration: 2000,
+          coverUrl: 'sonavi-media://media/11111111-1111-4111-8111-111111111111',
+          starred: false
+        }],
+        nextOffset: 30,
+        hasMore: false
+      }
+    })
+    api.library.search = vi.fn<SonaviApi['library']['search']>().mockResolvedValue({
+      ok: true,
+      value: {
+        artists: [{ id: 'artist-1', name: '测试艺人', albumCount: 1, starred: false }],
+        albums: [],
+        tracks: [],
+        artistNextOffset: 1,
+        albumNextOffset: 0,
+        trackNextOffset: 0,
+        artistHasMore: false,
+        albumHasMore: false,
+        trackHasMore: false
+      }
+    })
+    api.library.getArtist = vi.fn<SonaviApi['library']['getArtist']>().mockResolvedValue({
+      ok: true,
+      value: {
+        id: 'artist-1',
+        name: '测试艺人',
+        albumCount: 1,
+        starred: false,
+        albums: [{
+          id: 'artist-album-1',
+          name: '艺人专辑',
+          artist: '测试艺人',
+          songCount: 8,
+          duration: 1600,
+          coverUrl: 'sonavi-media://media/22222222-2222-4222-8222-222222222222',
+          starred: false
+        }]
+      }
+    })
+    api.library.getAlbum = vi.fn<SonaviApi['library']['getAlbum']>().mockResolvedValue({
+      ok: true,
+      value: {
+        id: 'artist-album-1',
+        name: '艺人专辑',
+        artist: '测试艺人',
+        songCount: 0,
+        duration: 0,
+        starred: false,
+        tracks: []
+      }
+    })
+
+    const pinia = createPinia()
+    const wrapper = mount(App, { global: { plugins: [pinia, VueQueryPlugin] } })
+    await flushPromises()
+    useSessionStore(pinia).establish({
+      ok: true,
+      sessionId: '1e2d7353-9554-46a5-84fe-89b53008f01d',
+      server: {
+        baseUrl: 'https://music.example.com',
+        protocolVersion: '1.16.1',
+        serverType: 'navidrome',
+        openSubsonic: true,
+        capabilityStatus: 'available',
+        extensions: [],
+        musicFolders: []
+      },
+      credentialPersistence: 'encrypted'
+    })
+    await flushPromises()
+
+    const workspace = wrapper.get('.workspace')
+    const nav = (label: string) =>
+      wrapper.findAll('button.nav-item').find((button) => button.text() === label)!
+
+    // 1. 专辑列表先滚动到 480px
+    workspace.element.scrollTop = 480
+    await workspace.trigger('scroll')
+
+    // 2. 进入艺术家 -> 点击艺人 -> 点击专辑进入详情
+    await nav('艺术家').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('测试艺人'))?.trigger('click')
+    await flushPromises()
+    workspace.element.scrollTop = 180
+    await workspace.trigger('scroll')
+    await wrapper.findAll('button').find((b) => b.text().includes('艺人专辑'))?.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('艺人专辑')
+
+    // 3. 点击返回回到艺人详情
+    await wrapper.findAll('button').find((b) => b.text() === '返回')?.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('测试艺人')
+    expect(workspace.element.scrollTop).toBe(180)
+
+    // 4. 点击专辑返回专辑列表，并在过渡期间模拟浏览器触发 clamp scroll 事件（scrollTop = 0）
+    const clickPromise = nav('专辑').trigger('click')
+    workspace.element.scrollTop = 0
+    await workspace.trigger('scroll')
+    await clickPromise
+    await flushPromises()
+
+    // 过渡期 scroll 事件不应覆写专辑列表已保存的 480px 滚动位置
+    expect(wrapper.get('h1').text()).toBe('全部专辑')
+    expect(workspace.element.scrollTop).toBe(480)
+  })
 })

@@ -14,7 +14,8 @@ use crate::network::NetworkPolicyService;
 use crate::opensubsonic::build_endpoint_url;
 
 pub const DEFAULT_MAX_ACCOUNT_BYTES: u64 = 128 * 1024 * 1024;
-pub const DEFAULT_MAX_ITEM_BYTES: u64 = 5 * 1024 * 1024;
+pub const DEFAULT_MAX_ITEM_BYTES: u64 = 12 * 1024 * 1024;
+pub const DEFAULT_COVER_SIZE: u32 = 600;
 pub const MAX_CONCURRENT_COVER_FETCHES: usize = 6;
 
 #[derive(Debug, Clone)]
@@ -255,9 +256,11 @@ impl CoverProtocolService {
 
         let account_hash = connected.account_hash();
         if let Some(cached) = self.cache.get(&account_hash, &resource_id).await {
+            self.diagnostics.record_cover_cache_hit();
             return Ok(cached);
         }
 
+        self.diagnostics.record_cover_cache_miss();
         self.fetch_upstream_cover(&connected, &account_hash, &resource_id)
             .await
     }
@@ -283,7 +286,10 @@ impl CoverProtocolService {
             "getCoverArt",
             &connected.credential.username,
             &connected.credential.password,
-            &[("id", resource_id.to_string())],
+            &[
+                ("id", resource_id.to_string()),
+                ("size", DEFAULT_COVER_SIZE.to_string()),
+            ],
         )
         .map_err(|_| (502, "Invalid upstream cover URL".to_string()))?;
 
@@ -324,6 +330,7 @@ impl CoverProtocolService {
             }
         };
 
+        let headers_ms = upstream_started.elapsed().as_millis() as u64;
         let status = resp.status().as_u16();
         let content_type = resp
             .headers()
@@ -353,7 +360,7 @@ impl CoverProtocolService {
                 event: None,
                 status: Some(status),
                 content_type: (!content_type.is_empty()).then_some(content_type),
-                response_headers_ms: None,
+                response_headers_ms: Some(headers_ms),
                 response_bytes: None,
                 queue_ms: Some(queue_ms),
                 upstream_ms: Some(upstream_started.elapsed().as_millis() as u64),
@@ -380,7 +387,7 @@ impl CoverProtocolService {
                     event: None,
                     status: Some(status),
                     content_type: Some(content_type),
-                    response_headers_ms: None,
+                    response_headers_ms: Some(headers_ms),
                     response_bytes: Some(buf.len() as u64),
                     queue_ms: Some(queue_ms),
                     upstream_ms: Some(upstream_started.elapsed().as_millis() as u64),
@@ -392,6 +399,25 @@ impl CoverProtocolService {
                 return Err((502, "Upstream cover stream failed".to_string()));
             };
             if buf.len() + chunk.len() > max_bytes {
+                let limit_mib = max_bytes / (1024 * 1024);
+                self.diagnostics.record(DiagnosticRecordInput {
+                    stage: "cover".to_string(),
+                    proxy_mode,
+                    operation: Some("getCoverArt".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: Some(status),
+                    content_type: Some(content_type),
+                    response_headers_ms: Some(headers_ms),
+                    response_bytes: Some((buf.len() + chunk.len()) as u64),
+                    queue_ms: Some(queue_ms),
+                    upstream_ms: Some(upstream_started.elapsed().as_millis() as u64),
+                    error_category: "unexpected-content".to_string(),
+                    error_name: Some("SizeLimitError".to_string()),
+                    error_detail: Some(format!("cover exceeded {limit_mib} MiB limit")),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
                 return Err((502, "Cover exceeded maximum size".to_string()));
             }
             buf.extend_from_slice(&chunk);
@@ -406,7 +432,7 @@ impl CoverProtocolService {
             event: None,
             status: Some(status),
             content_type: Some(content_type.clone()),
-            response_headers_ms: None,
+            response_headers_ms: Some(headers_ms),
             response_bytes: Some(buf.len() as u64),
             queue_ms: Some(queue_ms),
             upstream_ms: Some(upstream_started.elapsed().as_millis() as u64),

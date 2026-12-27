@@ -84,6 +84,20 @@ describe('可点击控件样式', () => {
     expect(galleryRule?.style.overflow).toBe('visible')
   })
 
+  it('专辑封面容器固定 1:1 尺寸且工作区关闭滚动锚定以防切页回流乱跳', () => {
+    const style = document.createElement('style')
+    style.textContent = baseCss
+    document.head.append(style)
+    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[]
+    const workspaceRule = rules.find((rule) => rule.selectorText === '.workspace')
+    const artRule = rules.find((rule) => rule.selectorText === '.album-card-art')
+
+    expect(workspaceRule?.style.overflowAnchor).toBe('none')
+    expect(artRule?.style.display).toBe('block')
+    expect(artRule?.style.width).toBe('100%')
+    expect(artRule?.style.aspectRatio).toBe('1 / 1')
+  })
+
   it('歌词保留滚动能力但隐藏会随自动定位闪动的视觉滚动条', () => {
     const style = document.createElement('style')
     style.textContent = baseCss

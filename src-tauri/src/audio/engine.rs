@@ -1102,6 +1102,25 @@ impl NativeAudioEngine {
         }
 
         if let Some(entry) = trigger_fallback {
+            self.diagnostics.record_audio_fallback();
+            self.diagnostics.record(DiagnosticRecordInput {
+                stage: "audio-decode".to_string(),
+                proxy_mode: self.network_policy.get_proxy_mode(),
+                operation: Some("playback-policy".to_string()),
+                request_context: None,
+                attempt: None,
+                event: Some("transcode-fallback".to_string()),
+                status: None,
+                content_type: entry.track.content_type.clone(),
+                response_headers_ms: None,
+                response_bytes: None,
+                queue_ms: None,
+                upstream_ms: None,
+                error_category: "none".to_string(),
+                error_name: None,
+                error_detail: None,
+                duration_ms: 0,
+            });
             self.load_entry(&entry, true, false, None, None, true);
             return;
         }
@@ -1109,6 +1128,25 @@ impl NativeAudioEngine {
         self.emit_snapshot(&snapshot_to_emit);
 
         if trigger_auto_recovery {
+            self.diagnostics.record_audio_auto_recovery();
+            self.diagnostics.record(DiagnosticRecordInput {
+                stage: "audio-decode".to_string(),
+                proxy_mode: self.network_policy.get_proxy_mode(),
+                operation: Some("playback-policy".to_string()),
+                request_context: None,
+                attempt: None,
+                event: Some("auto-recovery".to_string()),
+                status: None,
+                content_type: None,
+                response_headers_ms: None,
+                response_bytes: None,
+                queue_ms: None,
+                upstream_ms: None,
+                error_category: "none".to_string(),
+                error_name: None,
+                error_detail: None,
+                duration_ms: 0,
+            });
             let engine_clone = Arc::clone(self);
             rt.spawn(async move {
                 engine_clone.recover_current_entry();

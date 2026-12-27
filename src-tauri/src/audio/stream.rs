@@ -1,13 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use reqwest::Client;
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -127,6 +128,7 @@ impl BoundedRangeStream {
         let url = self.url.clone();
         let use_range = !self.is_transcode && (offset > 0 || initial);
         let diagnostics = self.diagnostics.clone();
+        diagnostics.record_audio_stream();
         let proxy_mode = self.proxy_mode;
         let stage = self.stage.clone();
         let started = Instant::now();
@@ -139,7 +141,7 @@ impl BoundedRangeStream {
             let send_fut = req.send();
             let resp = tokio::select! {
                 _ = child_cancel.cancelled() => {
-                    return Err(("cancelled", "音频流已取消。".to_string(), None, None));
+                    return Err(("cancelled", "音频流已取消。".to_string(), None, None, None));
                 }
                 res = tokio::time::timeout(STREAM_OPEN_TIMEOUT, send_fut) => {
                     match res {
@@ -153,15 +155,16 @@ impl BoundedRangeStream {
                             } else {
                                 "network"
                             };
-                            return Err((cat, err.to_string(), None, None));
+                            return Err((cat, err.to_string(), None, None, None));
                         }
                         Err(_) => {
-                            return Err(("timeout", "音频流响应超时。".to_string(), None, None));
+                            return Err(("timeout", "音频流响应超时。".to_string(), None, None, None));
                         }
                     }
                 }
             };
 
+            let headers_ms = started.elapsed().as_millis() as u64;
             let status = resp.status().as_u16();
             let content_type = resp
                 .headers()
@@ -187,6 +190,7 @@ impl BoundedRangeStream {
                     "音频流重定向被拒绝。".to_string(),
                     Some(status),
                     content_type,
+                    Some(headers_ms),
                 ));
             }
             if status != 200 && status != 206 {
@@ -200,6 +204,7 @@ impl BoundedRangeStream {
                     format!("音频流返回 HTTP {status}"),
                     Some(status),
                     content_type,
+                    Some(headers_ms),
                 ));
             }
 
@@ -217,6 +222,7 @@ impl BoundedRangeStream {
                     "服务器返回了非音频媒体类型。".to_string(),
                     Some(status),
                     content_type,
+                    Some(headers_ms),
                 ));
             }
 
@@ -233,39 +239,47 @@ impl BoundedRangeStream {
             let actual_start = if status == 206 { offset } else { 0 };
             let supports_ranges = status == 206 || accept_ranges_hdr;
 
-            Ok((resp, status, content_type, total_len, actual_start, supports_ranges))
+            Ok((
+                resp,
+                status,
+                content_type,
+                total_len,
+                actual_start,
+                supports_ranges,
+                headers_ms,
+            ))
         });
 
-        let (resp, status, content_type, total_len, actual_start, supports_ranges) = match open_result
-        {
-            Ok(tuple) => tuple,
-            Err((cat, msg, status, ct)) => {
-                diagnostics.record(DiagnosticRecordInput {
-                    stage,
-                    proxy_mode,
-                    operation: Some("stream".to_string()),
-                    request_context: None,
-                    attempt: None,
-                    event: None,
-                    status,
-                    content_type: ct,
-                    response_headers_ms: None,
-                    response_bytes: None,
-                    queue_ms: None,
-                    upstream_ms: None,
-                    error_category: cat.to_string(),
-                    error_name: Some("AudioStreamError".to_string()),
-                    error_detail: Some(msg.clone()),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                });
-                let kind = if cat == "cancelled" {
-                    io::ErrorKind::Interrupted
-                } else {
-                    io::ErrorKind::Other
-                };
-                return Err(io::Error::new(kind, msg));
-            }
-        };
+        let (resp, status, content_type, total_len, actual_start, supports_ranges, headers_ms) =
+            match open_result {
+                Ok(tuple) => tuple,
+                Err((cat, msg, status, ct, response_headers_ms)) => {
+                    diagnostics.record(DiagnosticRecordInput {
+                        stage,
+                        proxy_mode,
+                        operation: Some("stream".to_string()),
+                        request_context: None,
+                        attempt: None,
+                        event: None,
+                        status,
+                        content_type: ct,
+                        response_headers_ms,
+                        response_bytes: None,
+                        queue_ms: None,
+                        upstream_ms: None,
+                        error_category: cat.to_string(),
+                        error_name: Some("AudioStreamError".to_string()),
+                        error_detail: Some(msg.clone()),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    });
+                    let kind = if cat == "cancelled" {
+                        io::ErrorKind::Interrupted
+                    } else {
+                        io::ErrorKind::Other
+                    };
+                    return Err(io::Error::new(kind, msg));
+                }
+            };
 
         if initial {
             self.content_type = content_type.clone();
@@ -275,8 +289,8 @@ impl BoundedRangeStream {
             self.content_length = total_len;
         }
 
-        // Bounded sync channel (16 chunks * ~64KB = ~1MB max in flight) for backpressure
-        let (tx, rx) = mpsc::sync_channel::<StreamMsg>(16);
+        // Bounded async channel (16 chunks * ~64KB = ~1MB max in flight) for non-blocking backpressure
+        let (tx, rx) = mpsc::channel::<StreamMsg>(16);
         let pump_cancel = child_cancel.clone();
         let pump_diag = diagnostics.clone();
         let pump_stage = stage.clone();
@@ -286,80 +300,70 @@ impl BoundedRangeStream {
             use futures_util::StreamExt;
             let mut body = resp.bytes_stream();
             let mut total_bytes: u64 = 0;
+            let record_pump = |category: &str,
+                               error_name: Option<&str>,
+                               error_detail: Option<String>,
+                               bytes: u64| {
+                pump_diag.record(DiagnosticRecordInput {
+                    stage: pump_stage.clone(),
+                    proxy_mode,
+                    operation: Some("stream".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: Some(status),
+                    content_type: pump_ct.clone(),
+                    response_headers_ms: Some(headers_ms),
+                    response_bytes: Some(bytes),
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: category.to_string(),
+                    error_name: error_name.map(|s| s.to_string()),
+                    error_detail,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+            };
             loop {
                 tokio::select! {
+                    biased;
                     _ = pump_cancel.cancelled() => {
-                        pump_diag.record(DiagnosticRecordInput {
-                            stage: pump_stage,
-                            proxy_mode,
-                            operation: Some("stream".to_string()),
-                            request_context: None,
-                            attempt: None,
-                            event: None,
-                            status: Some(status),
-                            content_type: pump_ct,
-                            response_headers_ms: None,
-                            response_bytes: Some(total_bytes),
-                            queue_ms: None,
-                            upstream_ms: None,
-                            error_category: "cancelled".to_string(),
-                            error_name: None,
-                            error_detail: None,
-                            duration_ms: started.elapsed().as_millis() as u64,
-                        });
+                        record_pump("cancelled", None, None, total_bytes);
                         return;
                     }
                     next = body.next() => {
                         match next {
                             Some(Ok(bytes)) => {
                                 total_bytes += bytes.len() as u64;
-                                if tx.send(StreamMsg::Chunk(bytes.to_vec())).is_err() {
+                                let send_res = tokio::select! {
+                                    biased;
+                                    _ = pump_cancel.cancelled() => {
+                                        record_pump("cancelled", None, None, total_bytes);
+                                        return;
+                                    }
+                                    res = tx.send(StreamMsg::Chunk(bytes.to_vec())) => res,
+                                };
+                                if send_res.is_err() {
+                                    record_pump("cancelled", None, None, total_bytes);
                                     return;
                                 }
                             }
                             Some(Err(err)) => {
                                 let msg = err.to_string();
-                                pump_diag.record(DiagnosticRecordInput {
-                                    stage: pump_stage,
-                                    proxy_mode,
-                                    operation: Some("stream".to_string()),
-                                    request_context: None,
-                                    attempt: None,
-                                    event: None,
-                                    status: Some(status),
-                                    content_type: pump_ct,
-                                    response_headers_ms: None,
-                                    response_bytes: Some(total_bytes),
-                                    queue_ms: None,
-                                    upstream_ms: None,
-                                    error_category: "broken-stream".to_string(),
-                                    error_name: Some("StreamError".to_string()),
-                                    error_detail: Some(msg.clone()),
-                                    duration_ms: started.elapsed().as_millis() as u64,
-                                });
-                                let _ = tx.send(StreamMsg::Error(msg));
+                                record_pump("broken-stream", Some("StreamError"), Some(msg.clone()), total_bytes);
+                                tokio::select! {
+                                    biased;
+                                    _ = pump_cancel.cancelled() => {}
+                                    _ = tx.send(StreamMsg::Error(msg)) => {}
+                                }
                                 return;
                             }
                             None => {
-                                pump_diag.record(DiagnosticRecordInput {
-                                    stage: pump_stage,
-                                    proxy_mode,
-                                    operation: Some("stream".to_string()),
-                                    request_context: None,
-                                    attempt: None,
-                                    event: None,
-                                    status: Some(status),
-                                    content_type: pump_ct,
-                                    response_headers_ms: None,
-                                    response_bytes: Some(total_bytes),
-                                    queue_ms: None,
-                                    upstream_ms: None,
-                                    error_category: "none".to_string(),
-                                    error_name: None,
-                                    error_detail: None,
-                                    duration_ms: started.elapsed().as_millis() as u64,
-                                });
-                                let _ = tx.send(StreamMsg::Eof);
+                                record_pump("none", None, None, total_bytes);
+                                tokio::select! {
+                                    biased;
+                                    _ = pump_cancel.cancelled() => {}
+                                    _ = tx.send(StreamMsg::Eof) => {}
+                                }
                                 return;
                             }
                         }
@@ -442,8 +446,20 @@ impl BoundedRangeStream {
                 self.buffering_flag.store(false, Ordering::SeqCst);
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
             }
-            match active.rx.lock().recv_timeout(Duration::from_millis(120)) {
-                Ok(StreamMsg::Chunk(bytes)) => {
+            let rx = active.rx.get_mut();
+            let recv_result = self.rt.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = self.parent_cancel.cancelled() => Err(true),
+                    res = tokio::time::timeout(Duration::from_millis(120), rx.recv()) => match res {
+                        Ok(Some(msg)) => Ok(Some(msg)),
+                        Ok(None) => Ok(None),
+                        Err(_) => Err(false),
+                    }
+                }
+            });
+            match recv_result {
+                Ok(Some(StreamMsg::Chunk(bytes))) => {
                     self.buffering_flag.store(false, Ordering::SeqCst);
                     if bytes.is_empty() {
                         continue;
@@ -460,16 +476,25 @@ impl BoundedRangeStream {
                     active.stream_pos += n as u64;
                     return Ok(n);
                 }
-                Ok(StreamMsg::Eof) => {
+                Ok(Some(StreamMsg::Eof)) => {
                     self.buffering_flag.store(false, Ordering::SeqCst);
                     active.eof = true;
                     return Ok(0);
                 }
-                Ok(StreamMsg::Error(msg)) => {
+                Ok(Some(StreamMsg::Error(msg))) => {
                     self.buffering_flag.store(false, Ordering::SeqCst);
                     return Err(io::Error::new(io::ErrorKind::UnexpectedEof, msg));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Ok(None) => {
+                    self.buffering_flag.store(false, Ordering::SeqCst);
+                    active.eof = true;
+                    return Ok(0);
+                }
+                Err(true) => {
+                    self.buffering_flag.store(false, Ordering::SeqCst);
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                }
+                Err(false) => {
                     if wait_started.elapsed() >= Duration::from_millis(300) {
                         self.buffering_flag.store(true, Ordering::SeqCst);
                     }
@@ -480,11 +505,6 @@ impl BoundedRangeStream {
                             "音频流缓冲超时。",
                         ));
                     }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.buffering_flag.store(false, Ordering::SeqCst);
-                    active.eof = true;
-                    return Ok(0);
                 }
             }
         }

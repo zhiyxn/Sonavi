@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use chrono::Utc;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -5,11 +7,13 @@ use uuid::Uuid;
 
 use crate::models::{NetworkDiagnosticEntry, ProxyMode};
 
+const SCHEMA_VERSION: u32 = 6;
 const MAX_ENTRIES: usize = 200;
 const MAX_EXPORT_BYTES: usize = 256 * 1024;
 const MAX_ERROR_DETAIL_LENGTH: usize = 200;
 const MAX_OPERATION_LENGTH: usize = 64;
 const MAX_ERROR_NAME_LENGTH: usize = 64;
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB (handles 24-bit/192kHz Hi-Res FLAC)
 
 #[derive(Debug, Clone)]
 pub struct DiagnosticRecordInput {
@@ -90,8 +94,7 @@ fn redact_query_params(input: &str) -> String {
     out
 }
 
-fn sanitize_request_context(value: &str) -> Option<String> {
-    let parts: Vec<&str> = value.split(',').collect();
+fn sanitize_album_list_context(parts: &[&str]) -> Option<String> {
     if parts.len() != 3 {
         return None;
     }
@@ -101,10 +104,65 @@ fn sanitize_request_context(value: &str) -> Option<String> {
     }
     let page: u32 = parts[1].strip_prefix("page=")?.parse().ok()?;
     let size: u32 = parts[2].strip_prefix("size=")?.parse().ok()?;
-    if page < 1 || page > 9_999_999 || size < 1 || size > 100 {
+    if !(1..=9_999_999).contains(&page) || !(1..=100).contains(&size) {
         return None;
     }
     Some(format!("listType={list_type},page={page},size={size}"))
+}
+
+fn sanitize_search3_context(parts: &[&str]) -> Option<String> {
+    if parts.len() != 4 {
+        return None;
+    }
+    let kind = parts[0].strip_prefix("kind=")?;
+    if !matches!(kind, "tracks" | "albums" | "artists" | "mixed") {
+        return None;
+    }
+    let offset: u32 = parts[1].strip_prefix("offset=")?.parse().ok()?;
+    let count: u32 = parts[2].strip_prefix("count=")?.parse().ok()?;
+    let has_query = parts[3].strip_prefix("hasQuery=")?;
+    if offset > 9_999_999
+        || !(1..=500).contains(&count)
+        || (has_query != "true" && has_query != "false")
+    {
+        return None;
+    }
+    Some(format!(
+        "kind={kind},offset={offset},count={count},hasQuery={has_query}"
+    ))
+}
+
+fn parse_rate_channels(value: &str) -> Option<(u32, u8)> {
+    let (rate_str, ch_str) = value.split_once("Hz/")?;
+    let ch_num = ch_str.strip_suffix("ch")?;
+    let rate: u32 = rate_str.parse().ok()?;
+    let ch: u8 = ch_num.parse().ok()?;
+    if !(1..=384_000).contains(&rate) || !(1..=16).contains(&ch) {
+        return None;
+    }
+    Some((rate, ch))
+}
+
+fn sanitize_audio_format_context(parts: &[&str]) -> Option<String> {
+    if parts.len() != 3 {
+        return None;
+    }
+    let (src_rate, src_ch) = parse_rate_channels(parts[0].strip_prefix("src=")?)?;
+    let (out_rate, out_ch) = parse_rate_channels(parts[1].strip_prefix("out=")?)?;
+    let seekable = parts[2].strip_prefix("seekable=")?;
+    if seekable != "true" && seekable != "false" {
+        return None;
+    }
+    Some(format!(
+        "src={src_rate}Hz/{src_ch}ch,out={out_rate}Hz/{out_ch}ch,seekable={seekable}"
+    ))
+}
+
+fn sanitize_request_context(value: &str) -> Option<String> {
+    let parts: Vec<&str> = value.split(',').collect();
+    sanitize_album_list_context(&parts)
+        .or_else(|| sanitize_search3_context(&parts))
+        .or_else(|| sanitize_audio_format_context(&parts))
 }
 
 pub fn recommendation_for(category: &str) -> &'static str {
@@ -117,10 +175,61 @@ pub fn recommendation_for(category: &str) -> &'static str {
         "server-response" => "服务器以 HTTP 200 返回了协议错误体，请检查服务端日志和该端点支持情况。",
         "unexpected-content" => "服务器返回了非预期内容，可能是登录页、代理错误页或协议错误体。",
         "broken-stream" => "音频流在传输中断开，请检查网络、代理和服务器转码日志。",
+        "decode" => "原生解码器无法解析该音频流；自动策略会尝试一次 MP3 兼容转码。",
+        "audio-device" => "系统音频输出设备初始化或播放异常，请检查扬声器、耳机或系统默认输出设备。",
         "timeout" => "请求在超时时间内没有收到服务器响应，请检查网络、代理与服务器负载后重试。",
         "cancelled" => "请求已因切换连接、代理或播放项目而取消。",
         _ => "检查网络与代理设置；代理失败时 Sonavi 不会静默改为直连。",
     }
+}
+
+fn recommendation_for_event(event: &str) -> Option<&'static str> {
+    match event {
+        "buffer-start" => Some("播放器进入缓冲；等待对应的 buffer-end 记录持续时间。"),
+        "buffer-end" => Some("播放器已退出缓冲；请结合持续时间与相邻音频流记录判断链路稳定性。"),
+        "decode-ready" => Some("原生解码器与系统音频输出已就绪，正在流式解码播放。"),
+        "transcode-fallback" => Some("原始音频解码失败，已自动回退为 MP3 兼容转码流。"),
+        "auto-recovery" => Some("音频流中断或缓冲超时，已触发一次同进度自动恢复。"),
+        "device-rebuild" => Some("检测到系统音频输出设备变化，已自动重建输出流。"),
+        "window-closed-background" => Some("主窗口已关闭并释放 WebView，Rust 后台宿主继续运行。"),
+        "window-recreated" => Some("已从托盘、Dock 或单实例唤醒重建主窗口。"),
+        "system-suspend" => Some("系统休眠或锁屏，已自动暂停播放。"),
+        "system-resume" => Some("系统恢复或解锁，已重置旧网络连接并刷新会话媒体句柄。"),
+        "proxy-reset" => Some("代理策略已变更，已重建 HTTP 客户端连接池。"),
+        _ => None,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticRuntimeInfo {
+    host: &'static str,
+    platform: &'static str,
+    arch: &'static str,
+    app_version: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticSummary {
+    recorded_entries: usize,
+    error_entries: usize,
+    cover_cache_hits: u64,
+    cover_cache_misses: u64,
+    audio_streams: u64,
+    audio_fallbacks: u64,
+    audio_auto_recoveries: u64,
+    audio_device_rebuilds: u64,
+    webview_destroys: u64,
+    webview_recreates: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_p50_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_p95_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_upstream_p50_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_upstream_p95_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -128,12 +237,38 @@ pub fn recommendation_for(category: &str) -> &'static str {
 struct DiagnosticExport<'a> {
     schema_version: u32,
     generated_at: String,
+    runtime: DiagnosticRuntimeInfo,
+    summary: DiagnosticSummary,
     redaction: &'static str,
     entries: &'a [NetworkDiagnosticEntry],
 }
 
+fn percentile(values: &mut [u64], ratio: f64) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let idx = (((values.len() as f64) * ratio).ceil() as usize)
+        .saturating_sub(1)
+        .min(values.len() - 1);
+    Some(values[idx])
+}
+
+#[derive(Default)]
+struct DiagnosticCounters {
+    cover_cache_hits: AtomicU64,
+    cover_cache_misses: AtomicU64,
+    audio_streams: AtomicU64,
+    audio_fallbacks: AtomicU64,
+    audio_auto_recoveries: AtomicU64,
+    audio_device_rebuilds: AtomicU64,
+    webview_destroys: AtomicU64,
+    webview_recreates: AtomicU64,
+}
+
 pub struct NetworkDiagnosticRecorder {
     entries: Mutex<Vec<NetworkDiagnosticEntry>>,
+    counters: DiagnosticCounters,
 }
 
 impl Default for NetworkDiagnosticRecorder {
@@ -146,7 +281,66 @@ impl NetworkDiagnosticRecorder {
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(Vec::with_capacity(MAX_ENTRIES)),
+            counters: DiagnosticCounters::default(),
         }
+    }
+
+    pub fn record_cover_cache_hit(&self) {
+        self.counters.cover_cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_cover_cache_miss(&self) {
+        self.counters.cover_cache_misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_audio_stream(&self) {
+        self.counters.audio_streams.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_audio_fallback(&self) {
+        self.counters.audio_fallbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_audio_auto_recovery(&self) {
+        self.counters
+            .audio_auto_recoveries
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_audio_device_rebuild(&self) {
+        self.counters
+            .audio_device_rebuilds
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_lifecycle_event(&self, event: &str, proxy_mode: ProxyMode) {
+        match event {
+            "window-closed-background" => {
+                self.counters.webview_destroys.fetch_add(1, Ordering::Relaxed);
+            }
+            "window-recreated" => {
+                self.counters.webview_recreates.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        self.record(DiagnosticRecordInput {
+            stage: "desktop-lifecycle".to_string(),
+            proxy_mode,
+            operation: Some("tauri-host".to_string()),
+            request_context: None,
+            attempt: None,
+            event: Some(event.to_string()),
+            status: None,
+            content_type: None,
+            response_headers_ms: None,
+            response_bytes: None,
+            queue_ms: None,
+            upstream_ms: None,
+            error_category: "none".to_string(),
+            error_name: None,
+            error_detail: None,
+            duration_ms: 0,
+        });
     }
 
     pub fn record(&self, input: DiagnosticRecordInput) {
@@ -155,12 +349,16 @@ impl NetworkDiagnosticRecorder {
             .as_deref()
             .and_then(sanitize_request_context);
 
-        let recommendation = if input.error_category == "timeout" && input.response_headers_ms.is_some() {
+        let recommendation = if input.error_category == "timeout"
+            && input.response_headers_ms.is_some()
+        {
             "已收到响应头，但正文读取超时；请检查反向代理响应缓冲、上游读取与服务器负载。"
-        } else if input.event.as_deref() == Some("buffer-start") {
-            "播放器进入缓冲；等待对应的 buffer-end 记录持续时间。"
-        } else if input.event.as_deref() == Some("buffer-end") {
-            "播放器已退出缓冲；请结合持续时间与相邻音频流记录判断链路稳定性。"
+        } else if input.error_category == "none" {
+            input
+                .event
+                .as_deref()
+                .and_then(recommendation_for_event)
+                .unwrap_or_else(|| recommendation_for(&input.error_category))
         } else {
             recommendation_for(&input.error_category)
         };
@@ -181,7 +379,7 @@ impl NetworkDiagnosticRecorder {
                 .content_type
                 .map(|v| v.chars().take(200).collect()),
             response_headers_ms: input.response_headers_ms.map(|v| v.min(3_600_000)),
-            response_bytes: input.response_bytes.map(|v| v.min(32 * 1024 * 1024)),
+            response_bytes: input.response_bytes.map(|v| v.min(MAX_RESPONSE_BYTES)),
             queue_ms: input.queue_ms.map(|v| v.min(3_600_000)),
             upstream_ms: input.upstream_ms.map(|v| v.min(3_600_000)),
             error_category: input.error_category,
@@ -213,27 +411,66 @@ impl NetworkDiagnosticRecorder {
         self.entries.lock().clone()
     }
 
-    pub fn export_text(&self) -> String {
+    fn build_summary(&self, entries: &[NetworkDiagnosticEntry]) -> DiagnosticSummary {
+        let error_entries = entries
+            .iter()
+            .filter(|e| e.error_category != "none" && e.error_category != "cancelled")
+            .count();
+        let mut api_durations: Vec<u64> = entries
+            .iter()
+            .filter(|e| e.stage == "api" && e.error_category == "none")
+            .map(|e| e.duration_ms)
+            .collect();
+        let mut cover_upstreams: Vec<u64> = entries
+            .iter()
+            .filter(|e| e.stage == "cover" && e.error_category == "none")
+            .filter_map(|e| e.upstream_ms)
+            .collect();
+
+        DiagnosticSummary {
+            recorded_entries: entries.len(),
+            error_entries,
+            cover_cache_hits: self.counters.cover_cache_hits.load(Ordering::Relaxed),
+            cover_cache_misses: self.counters.cover_cache_misses.load(Ordering::Relaxed),
+            audio_streams: self.counters.audio_streams.load(Ordering::Relaxed),
+            audio_fallbacks: self.counters.audio_fallbacks.load(Ordering::Relaxed),
+            audio_auto_recoveries: self.counters.audio_auto_recoveries.load(Ordering::Relaxed),
+            audio_device_rebuilds: self.counters.audio_device_rebuilds.load(Ordering::Relaxed),
+            webview_destroys: self.counters.webview_destroys.load(Ordering::Relaxed),
+            webview_recreates: self.counters.webview_recreates.load(Ordering::Relaxed),
+            api_p50_ms: percentile(&mut api_durations, 0.50),
+            api_p95_ms: percentile(&mut api_durations, 0.95),
+            cover_upstream_p50_ms: percentile(&mut cover_upstreams, 0.50),
+            cover_upstream_p95_ms: percentile(&mut cover_upstreams, 0.95),
+        }
+    }
+
+    pub fn export_text(&self, app_version: &str) -> String {
         let entries = self.entries.lock();
-        let redaction = "URL、账号、凭据、token、资源 ID 与响应正文未被记录；缓冲日志只包含事件、持续时间，端点名、白名单查询上下文与错误文本在写入前已脱敏。";
+        let redaction = "URL、账号、凭据、token、搜索关键词、资源 ID、本地路径、音频设备名与响应正文均未被记录；仅包含脱敏后的端点名、白名单分页/采样率参数、耗时、错误分类与生命周期事件。";
         let generated_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let full = DiagnosticExport {
-            schema_version: 5,
-            generated_at: generated_at.clone(),
-            redaction,
-            entries: &entries,
+        let serialize_slice = |slice: &[NetworkDiagnosticEntry]| -> String {
+            let payload = DiagnosticExport {
+                schema_version: SCHEMA_VERSION,
+                generated_at: generated_at.clone(),
+                runtime: DiagnosticRuntimeInfo {
+                    host: "tauri-v2-rust",
+                    platform: std::env::consts::OS,
+                    arch: std::env::consts::ARCH,
+                    app_version: app_version.to_string(),
+                },
+                summary: self.build_summary(&entries),
+                redaction,
+                entries: slice,
+            };
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
         };
-        let text = serde_json::to_string_pretty(&full).unwrap_or_default();
+
+        let text = serialize_slice(&entries);
         if text.len() <= MAX_EXPORT_BYTES {
             return text;
         }
-        let clipped = DiagnosticExport {
-            schema_version: 5,
-            generated_at,
-            redaction,
-            entries: &entries[..entries.len().min(100)],
-        };
-        serde_json::to_string_pretty(&clipped).unwrap_or_default()
+        serialize_slice(&entries[..entries.len().min(100)])
     }
 }
 
@@ -261,6 +498,66 @@ mod tests {
     }
 
     #[test]
+    fn validates_whitelisted_request_contexts_and_drops_arbitrary_text() {
+        assert_eq!(
+            sanitize_request_context("kind=tracks,offset=500,count=500,hasQuery=false").as_deref(),
+            Some("kind=tracks,offset=500,count=500,hasQuery=false")
+        );
+        assert_eq!(
+            sanitize_request_context("src=96000Hz/2ch,out=48000Hz/2ch,seekable=true").as_deref(),
+            Some("src=96000Hz/2ch,out=48000Hz/2ch,seekable=true")
+        );
+        assert_eq!(
+            sanitize_request_context("kind=tracks,query=secret-song"),
+            None
+        );
+        assert_eq!(sanitize_request_context("arbitrary user text"), None);
+    }
+
+    #[test]
+    fn exports_schema_v6_with_summary_and_large_flac_bytes() {
+        let recorder = NetworkDiagnosticRecorder::new();
+        recorder.record_cover_cache_hit();
+        recorder.record_cover_cache_hit();
+        recorder.record_cover_cache_miss();
+        recorder.record_audio_stream();
+        recorder.record_audio_fallback();
+        recorder.record_audio_device_rebuild();
+        recorder.record_lifecycle_event("window-closed-background", ProxyMode::System);
+        recorder.record(DiagnosticRecordInput {
+            stage: "audio-original".to_string(),
+            proxy_mode: ProxyMode::System,
+            operation: Some("stream".to_string()),
+            request_context: None,
+            attempt: None,
+            event: None,
+            status: Some(206),
+            content_type: Some("audio/flac".to_string()),
+            response_headers_ms: Some(120),
+            response_bytes: Some(85_000_000),
+            queue_ms: None,
+            upstream_ms: None,
+            error_category: "none".to_string(),
+            error_name: None,
+            error_detail: None,
+            duration_ms: 210_000,
+        });
+
+        let entries = recorder.list();
+        assert_eq!(entries[0].response_bytes, Some(85_000_000));
+        assert_eq!(entries[0].response_headers_ms, Some(120));
+
+        let exported = recorder.export_text("0.1.0-rc.8");
+        assert!(exported.contains("\"schemaVersion\": 6"));
+        assert!(exported.contains("\"host\": \"tauri-v2-rust\""));
+        assert!(exported.contains("\"coverCacheHits\": 2"));
+        assert!(exported.contains("\"coverCacheMisses\": 1"));
+        assert!(exported.contains("\"audioFallbacks\": 1"));
+        assert!(exported.contains("\"audioDeviceRebuilds\": 1"));
+        assert!(exported.contains("\"webviewDestroys\": 1"));
+    }
+
+    #[test]
     fn caps_entries_at_200() {
         let recorder = NetworkDiagnosticRecorder::new();
         for _ in 0..230 {
@@ -284,7 +581,7 @@ mod tests {
             });
         }
         assert_eq!(recorder.list().len(), 200);
-        let exported = recorder.export_text();
-        assert!(exported.contains("\"schemaVersion\": 5"));
+        let exported = recorder.export_text("0.1.0-rc.8");
+        assert!(exported.contains("\"schemaVersion\": 6"));
     }
 }

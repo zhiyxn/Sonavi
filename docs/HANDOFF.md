@@ -501,3 +501,33 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
   6. 艺术家页与收藏艺术家升级为多列正圆头像画廊网格；设置页同步改为 macOS 系统设置分组卡片。
 - 验证：`npm run lint`、`npm run typecheck`、`npm test`（20 文件/105 项）、`npm run build`、`cargo check --offline` 全部通过。
 - 未验证与下一入口：直接运行 `npm run dev` 在 Tauri 实机窗口中目视验收 6 项新界面；满意后再决定是否提交与推送 `main`。Windows 11 x64 与 macOS arm64 实机仍为**未验证**。
+
+## README 清理与 Tauri v2 脱敏诊断重构（Schema v6，2026-12-27）
+
+- 变更摘要：
+  1. `README.md` 已重写为纯 Tauri v2 + Rust + EchoBox 架构说明，并按要求删除“感谢 LINUX DO”段落。
+  2. 按 D049 重新设计面向 Tauri v2 + Rust 原生音频引擎的脱敏诊断体系（Schema v6）：
+     - `src-tauri/src/diagnostics.rs`：导出 JSON 新增 `runtime` 与 `summary`（封面缓存命中/未命中、音频流/回退/自动恢复/设备重建、WebView 销毁/重建计数及 API/封面上游 P50/P95 延迟）；`responseBytes` 上限放宽至 1 GiB 解决大体积 FLAC 被截断问题；白名单化 `search3` 分页上下文与音频采样率/声道/seekable 上下文，严格维持零敏感信息红线。
+     - `src-tauri/src/audio/stream.rs`、`decoder.rs`、`engine.rs`：补齐音频流 TTFB（`responseHeadersMs`）、`symphonia` 探测/解码就绪/失败、`cpal` 设备初始化失败与热插拔重建、回退转码、自动恢复及 30 秒缓冲超时埋点。
+     - `src-tauri/src/opensubsonic.rs`、`cover.rs`、`lib.rs`、`platform/mod.rs`：补齐 `search3` 脱敏分页上下文、封面缓存命中/未命中/TTFB/5 MiB 超限记录，以及关窗销毁 WebView、托盘/Dock/单实例重建窗口、休眠/唤醒与代理重置生命周期埋点。
+     - `src/shared/network.ts`、`network-schema.ts`、`localization.ts`、`SettingsPanel.vue`：同步前端阶段/事件/错误分类、1 GiB Zod 上限及中英文诊断文案。
+- 验证：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0 下 `npm run lint`、`npm run typecheck`、`npm test`（20 文件/105 项）、`npm run build`、`cargo test --lib`（17/17）与 `cargo test --test subsonic_and_audio_integration`（1/1）全部通过。
+- 未验证与下一入口：用户运行 `npm run dev` 体验浏览、搜索、大体积 FLAC 播放/拖动、关窗后台播放并重开窗口后导出新的 Schema v6 诊断文件进行复查；Windows 11 x64 与 macOS arm64 实机仍为**未验证**。本轮未创建提交、未推送、未发布。
+
+## 修复切回专辑列表页滚动乱跳（2026-12-27）
+
+- 修复：为 `src/renderer/src/styles/base.css` 中 `.album-card-art` 补齐 `display: block; width: 100%; aspect-ratio: 1;` 与子元素 `100%` 填充，为 `.workspace` 增加 `overflow-anchor: none`；为 `src/renderer/src/components/DeferredCoverImage.vue` 占位 `<span>` 增加 `class="block"`；在 `src/renderer/src/App.vue` 中为视图切换封装 `transitionWorkspaceView`，防止过渡期 clamp `scroll` 事件覆盖目标视图保存的滚动位置。
+- 验证：前端 `lint`、`typecheck`、20 文件 / 107 项单元测试及 `build` 全部通过；实机滚动体验待用户复测。
+
+## 修复实机 Schema v6 日志暴露的封面 5 MiB 失败与音频流异步阻塞（2026-12-27）
+
+- 修复：
+  1. `src-tauri/src/cover.rs`：`getCoverArt` 新增标准 Subsonic 参数 `size=600`（`DEFAULT_COVER_SIZE`），同时将单张封面安全上限由 5 MiB 放宽至 12 MiB（`DEFAULT_MAX_ITEM_BYTES`），避免高清内嵌 PNG 超限失败并显著降低封面上游流量与排队耗时。
+  2. `src-tauri/src/audio/stream.rs`：将后台流泵从同步阻塞的 `std::sync::mpsc::sync_channel(16)` 升级为异步 `tokio::sync::mpsc::channel(16)`，消除背压/暂停期间阻塞 Tokio 工作线程的风险，使切歌取消立即唤醒并保证记录 `cancelled` 诊断终态。
+- 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml` 全通过（17 项单测 + 1 项端到端集成测试，覆盖 `size=600` 参数校验与音频流中途取消诊断断言）。本轮未创建提交、未推送、未发布。
+
+## 修复 macOS App Nap 触发的休眠唤醒误报（2026-12-27）
+
+- 背景：实机复测 Schema v6 日志验证封面 `size=600`（0 错误、WebP 15~80 KB）、异步音频流 7/7 对账及关窗后台播放/重建窗口全部通过，但暴露 `src-tauri/src/platform/power.rs` 中 `|| mono_delta > 8.0` 会在 macOS 后台 App Nap 合并定时器时误触发 `SuspendOrLock` + `ResumeOrUnlock`。
+- 修复：提取 `detect_sleep_resume`，macOS 仅检测 `(wall_delta - mono_delta) > 10.0`（忽略 App Nap 同步推进与小幅 NTP 校时），Windows 保持 `(wall_delta - mono_delta) > 10.0 || mono_delta > 25.0`，并补齐单元测试。
+- 验证：`cargo test --offline --manifest-path src-tauri/Cargo.toml --lib` 18/18 通过；Windows 11 x64 与 macOS arm64 仍标为未验证。本轮未创建提交、未推送、未发布。

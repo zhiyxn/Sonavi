@@ -553,6 +553,9 @@ fn network_update_settings(
 ) -> Result<NetworkSettingsUpdateResult, String> {
     let result = state.network_policy.update(settings)?;
     if result.connections_reset {
+        state
+            .diagnostics
+            .record_lifecycle_event("proxy-reset", state.network_policy.get_proxy_mode());
         if let Some(session_id) = state.connection.get_current_session_id() {
             state.revoke_session(&session_id);
         }
@@ -597,7 +600,8 @@ async fn network_export_diagnostics(
     let path_buf = file_path
         .into_path()
         .map_err(|_| "无法写入诊断文件路径。".to_string())?;
-    let text = state.diagnostics.export_text();
+    let app_version = app.package_info().version.to_string();
+    let text = state.diagnostics.export_text(&app_version);
     tokio::fs::write(&path_buf, text)
         .await
         .map_err(|e| e.to_string())?;
@@ -800,7 +804,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
-            show_or_recreate_main_window(app, &state.desktop_state);
+            if show_or_recreate_main_window(app, &state.desktop_state) {
+                state.diagnostics.record_lifecycle_event(
+                    "window-recreated",
+                    state.network_policy.get_proxy_mode(),
+                );
+            }
         }))
         .register_asynchronous_uri_scheme_protocol("sonavi-media", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -859,6 +868,8 @@ pub fn run() {
                 state.desktop_state.clone(),
                 state.audio.clone(),
                 state.platform.clone(),
+                state.diagnostics.clone(),
+                state.network_policy.clone(),
             )?;
             state
                 .platform
@@ -895,13 +906,16 @@ pub fn run() {
             let power_app = app.handle().clone();
             let power_audio = state.audio.clone();
             let power_net = state.network_policy.clone();
+            let power_diag = state.diagnostics.clone();
             let power_handles = state.media_handles.clone();
             let power_conn = state.connection.clone();
             start_power_monitor(Arc::new(move |ev| match ev {
                 PowerEvent::SuspendOrLock => {
+                    power_diag.record_lifecycle_event("system-suspend", power_net.get_proxy_mode());
                     power_audio.pause();
                 }
                 PowerEvent::ResumeOrUnlock => {
+                    power_diag.record_lifecycle_event("system-resume", power_net.get_proxy_mode());
                     power_audio.pause();
                     power_net.reset_connections();
                     if let Some(sid) = power_conn.get_current_session_id() {
@@ -943,6 +957,11 @@ pub fn run() {
                 let close_action = state.desktop_state.get_preferences().close_action;
                 if close_action == "quit" || state.platform.is_quitting() {
                     state.platform.request_quit(window.app_handle(), &state.audio);
+                } else {
+                    state.diagnostics.record_lifecycle_event(
+                        "window-closed-background",
+                        state.network_policy.get_proxy_mode(),
+                    );
                 }
                 // When close_action == "hide", we intentionally let the WebView window close & destroy!
                 // RunEvent::ExitRequested prevents process exit so the Rust audio engine keeps playing
@@ -1035,7 +1054,12 @@ pub fn run() {
         } => {
             if !has_visible_windows {
                 let state = app_handle.state::<AppState>();
-                show_or_recreate_main_window(app_handle, &state.desktop_state);
+                if show_or_recreate_main_window(app_handle, &state.desktop_state) {
+                    state.diagnostics.record_lifecycle_event(
+                        "window-recreated",
+                        state.network_policy.get_proxy_mode(),
+                    );
+                }
             }
         }
         _ => {}

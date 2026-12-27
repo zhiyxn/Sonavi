@@ -40,16 +40,39 @@ export const NetworkSettingsUpdateResultSchema = z.object({
 export const NetworkDiagnosticEntrySchema = z.object({
   id: z.string().uuid(),
   timestamp: z.string().datetime(),
-  stage: z.enum(['api', 'cover', 'audio-original', 'audio-transcode', 'playback-buffer']),
+  stage: z.enum([
+    'api',
+    'cover',
+    'audio-original',
+    'audio-transcode',
+    'audio-decode',
+    'audio-output',
+    'playback-buffer',
+    'desktop-lifecycle'
+  ]),
   proxyMode: z.enum(['system', 'direct', 'manual']),
   operation: z.string().min(1).max(64).optional(),
-  requestContext: z.string().min(1).max(120).optional(),
+  requestContext: z.string().min(1).max(160).optional(),
   attempt: z.number().int().min(1).max(20).optional(),
-  event: z.enum(['buffer-start', 'buffer-end']).optional(),
+  event: z
+    .enum([
+      'buffer-start',
+      'buffer-end',
+      'decode-ready',
+      'transcode-fallback',
+      'auto-recovery',
+      'device-rebuild',
+      'window-closed-background',
+      'window-recreated',
+      'system-suspend',
+      'system-resume',
+      'proxy-reset'
+    ])
+    .optional(),
   status: z.number().int().min(100).max(599).optional(),
   contentType: z.string().max(200).optional(),
   responseHeadersMs: z.number().int().min(0).max(3_600_000).optional(),
-  responseBytes: z.number().int().min(0).max(32 * 1024 * 1024).optional(),
+  responseBytes: z.number().int().min(0).max(1024 * 1024 * 1024).optional(),
   queueMs: z.number().int().min(0).max(3_600_000).optional(),
   upstreamMs: z.number().int().min(0).max(3_600_000).optional(),
   errorCategory: z.enum([
@@ -62,6 +85,8 @@ export const NetworkDiagnosticEntrySchema = z.object({
     'server-response',
     'unexpected-content',
     'broken-stream',
+    'decode',
+    'audio-device',
     'cancelled',
     'timeout'
   ]),
