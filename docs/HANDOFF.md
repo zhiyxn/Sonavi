@@ -567,4 +567,6 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
   2. `src-tauri/src/network.rs` 将 `User-Agent` 改为 `concat!("Sonavi/", env!("CARGO_PKG_VERSION"))`；
   3. 新增 `docs/RELEASE-NOTES-v0.2.0-rc.1.md`。
 - 本地验证：`node scripts/tauri-bundle.mjs validate-tag v0.2.0-rc.1`、`npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 107 项）、`npm run build` 与 `cargo test --offline`（21 项单测 + 1 项集成测试）全部通过。
-- 当前状态与下一入口：改动位于本地 `main` 工作区，**尚未创建版本提交、未打 `v0.2.0-rc.1` 标签、未推送**；待确认 `2602a0b` CI 通过并经用户授权后，执行版本提交、创建并推送 `v0.2.0-rc.1` 标签以触发 `Sonavi Tauri Release` 三目标构建与 Pre-release 发布。
+- 发布结果：版本提交 `bfe32ed` 与标签 `v0.2.0-rc.1` 已推送，GitHub Actions `Sonavi Tauri Release`（run `52064982180`）三目标门禁与发布任务全部成功，已自动创建 Pre-release `https://github.com/zhiyxn/Sonavi/releases/tag/v0.2.0-rc.1`（含 `win-x64.exe` 3.27 MiB、`mac-x64.dmg` 5.15 MiB、`mac-arm64.dmg` 4.94 MiB 与 `SHA256SUMS.txt`）。
+- 工作流优化（未提交）：已按要求更新 `.github/workflows/ci.yml`（增加 `README.md` / `docs/**` / `screenshots/**` / `**/*.md` 的 `paths-ignore`，普通推送不触发 `tauri build`，仅 `build-*` 标签或手动 `workflow_dispatch` 触发打包）与 `.github/workflows/release.yml`（收紧为 `v[0-9]+.[0-9]+.[0-9]+*` 标签触发）。
+- 下一入口：补充 App 截图并更新 `README.md`，或先提交工作流配置与本次发布记录；实机验证三平台安装包（Windows 11 x64 与 macOS arm64 仍标为**未验证**）。

@@ -1073,4 +1073,9 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 | `npm run build` | 通过 | Vite 7.3.8 产出 `dist-renderer/` |
 | `cargo test --offline --manifest-path src-tauri/Cargo.toml` | 通过 | 21 项 Rust 单元测试 + 1 项端到端集成测试全部通过 |
 
-- 未验证项：标签 `v0.2.0-rc.1` 触发的远端 GitHub Actions `Sonavi Tauri Release` 三目标完整打包与发布流程、Windows 11 x64 与 macOS Apple Silicon arm64 实机验收（均标为**未验证**）。当前尚未创建版本提交、标签或推送。
+- 发布结果：版本提交 `bfe32ed` 与标签 `v0.2.0-rc.1` 触发 `Sonavi Tauri Release`（run `52064982180`），`Windows x64`、`macOS Intel x64`、`macOS Apple Silicon arm64` 三个 release gate 及 `Publish GitHub Release` 全部通过；已创建非草稿 Pre-release `https://github.com/zhiyxn/Sonavi/releases/tag/v0.2.0-rc.1`，共 4 个附件：
+  - `Sonavi-0.2.0-rc.1-win-x64.exe`（3.27 MiB，SHA-256 `8fffcf20e85646ad0f19eacd28c5bf5cd85ac4e64edfdca9c484e676f2a9b680`）
+  - `Sonavi-0.2.0-rc.1-mac-x64.dmg`（5.15 MiB，SHA-256 `8b0cf9a36f51f72deb55589497b6765debf50791cf8cf3ee63b85e111a1e47bd`）
+  - `Sonavi-0.2.0-rc.1-mac-arm64.dmg`（4.94 MiB，SHA-256 `5bfc3a9e95fd687018d9cd70336d9e036933399291526473feef7e12a6cc6072`）
+  - `SHA256SUMS.txt`（290 B）
+- 未验证项：Windows 11 x64 与 macOS Apple Silicon arm64 实机安装、桌面托盘/媒体键、重启恢复与物理听音验收（均标为**未验证**）。
