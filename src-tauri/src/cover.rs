@@ -297,6 +297,7 @@ impl CoverProtocolService {
         let resp = match client.get(url).send().await {
             Ok(r) => r,
             Err(err) => {
+                let err = err.without_url();
                 let err_lower = err.to_string().to_ascii_lowercase();
                 let category = if err.is_timeout() {
                     "timeout"

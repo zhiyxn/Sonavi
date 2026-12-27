@@ -2,15 +2,8 @@ name: Sonavi Tauri CI
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "build-*"
-    paths-ignore:
-      - "README.md"
-      - "docs/**"
-      - "screenshots/**"
-      - "**/*.md"
   pull_request:
     branches:
       - main

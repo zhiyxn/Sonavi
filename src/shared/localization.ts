@@ -465,7 +465,18 @@ const ENGLISH_MESSAGES: Readonly<Record<string, string>> = {
   'HTTP 不会加密凭据，请明确允许后再连接。': 'HTTP does not encrypt credentials. Explicitly allow it before connecting.',
   '服务器地址不能包含账号、查询参数或片段。': 'The server address cannot include credentials, query parameters, or a fragment.',
   '按默认策略请求原始音频。': 'Request original audio using the default policy.',
-  '无法读取音乐库，请稍后重试。': 'Could not load the music library. Try again later.'
+  '无法读取音乐库，请稍后重试。': 'Could not load the music library. Try again later.',
+  '音频流响应超时。': 'The audio stream timed out.',
+  '音频流加载失败，请检查网络和服务器。': 'Could not load the audio stream. Check your network and server.',
+  '音频缓冲超时。': 'Audio buffering timed out.',
+  '音频传输中断，请重试。': 'Audio transfer was interrupted. Try again.',
+  '无法解析音频格式。': 'Could not parse the audio format.',
+  '无法恢复播放位置，请从头播放。': 'Could not restore the playback position. Play from the beginning.',
+  '音频传输或解码中断，请重试。': 'Audio transfer or decoding was interrupted. Try again.',
+  '无法清除保存的队列，请重试。': 'Could not clear the saved queue. Try again.',
+  '原始音频解码失败，已切换至 MP3 兼容转码。': 'Original audio decoding failed; switched to compatible MP3 transcoding.',
+  '音频运行时或会话不可用，请重新连接服务器。': 'Audio runtime or session is unavailable. Reconnect to the server.',
+  '无法创建音频请求，请重新连接服务器。': 'Could not create the audio request. Reconnect to the server.'
 }
 
 const ENGLISH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [

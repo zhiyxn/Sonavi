@@ -347,8 +347,10 @@ impl CredentialStore {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
         // Keep the previous secret available for rollback if the index cannot be committed.
+        // If only this profile's existing ciphertext is unreadable, still allow overwriting it
+        // (vault-level corruption or missing key is still rejected inside set_secret).
         let previous = if existing_pos.is_some() {
-            self.backend.get_secret(&id).ok()?
+            self.backend.get_secret(&id).ok().flatten()
         } else {
             None
         };
@@ -440,6 +442,11 @@ impl CredentialStore {
         };
         let prev_len = index.profiles.len();
         index.profiles.retain(|p| p.id != profile_id);
+        let previous = if index.profiles.len() != prev_len {
+            self.backend.get_secret(profile_id).ok().flatten()
+        } else {
+            None
+        };
         if self.backend.delete_secret(profile_id).is_err() {
             return false;
         }
@@ -449,7 +456,13 @@ impl CredentialStore {
         if index.default_profile_id.as_deref() == Some(profile_id) {
             index.default_profile_id = index.profiles.first().map(|p| p.id.clone());
         }
-        self.write_index(&index).is_ok()
+        if self.write_index(&index).is_err() {
+            if let Some(secret) = previous {
+                let _ = self.backend.set_secret(profile_id, &secret);
+            }
+            return false;
+        }
+        true
     }
 
     fn read_index(&self) -> Option<CredentialIndexV3> {
@@ -606,5 +619,78 @@ mod tests {
         assert!(store2.delete(&saved.id));
         assert!(store2.load(None).is_none());
         assert!(!dir.path().join(VAULT_FILE).exists());
+    }
+
+    #[test]
+    fn corrupted_single_entry_can_be_repaired_by_saving_new_password() {
+        let dir = tempdir().unwrap();
+        let store = CredentialStore::new_local(dir.path().to_path_buf());
+        let saved = store.save(&test_input(), None).unwrap();
+
+        let vault_path = dir.path().join(VAULT_FILE);
+        let mut vault: LocalCredentialVaultV1 =
+            serde_json::from_str(&std::fs::read_to_string(&vault_path).unwrap()).unwrap();
+        vault.entries.get_mut(&saved.id).unwrap().ciphertext = BASE64.encode(b"corrupted-bytes");
+        std::fs::write(&vault_path, serde_json::to_string(&vault).unwrap()).unwrap();
+
+        assert!(store.load(Some(&saved.id)).is_none());
+
+        let mut repaired = test_input();
+        repaired.password = "repaired-secret".into();
+        assert!(store.save(&repaired, Some(&saved.id)).is_some());
+        assert_eq!(
+            store.load(Some(&saved.id)).unwrap().password,
+            "repaired-secret"
+        );
+    }
+
+    #[test]
+    fn delete_restores_secret_when_index_write_fails() {
+        struct FailIndexOnDeleteBackend {
+            inner: Arc<MemorySecretBackend>,
+            index_path: PathBuf,
+            backup_path: PathBuf,
+        }
+        impl SecretBackend for FailIndexOnDeleteBackend {
+            fn set_secret(&self, profile_id: &str, password: &str) -> Result<(), String> {
+                self.inner.set_secret(profile_id, password)
+            }
+            fn get_secret(&self, profile_id: &str) -> Result<Option<String>, String> {
+                self.inner.get_secret(profile_id)
+            }
+            fn delete_secret(&self, profile_id: &str) -> Result<(), String> {
+                self.inner.delete_secret(profile_id)?;
+                // Block the subsequent atomic rename in write_index() by replacing the file with a directory.
+                std::fs::rename(&self.index_path, &self.backup_path).unwrap();
+                std::fs::create_dir(&self.index_path).unwrap();
+                Ok(())
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let index_path = dir.path().join(PROFILE_INDEX_FILE);
+        let backup_path = dir.path().join("index-backup.json");
+        let memory = Arc::new(MemorySecretBackend::default());
+        let store = CredentialStore::with_backend(
+            dir.path().to_path_buf(),
+            Box::new(FailIndexOnDeleteBackend {
+                inner: memory.clone(),
+                index_path: index_path.clone(),
+                backup_path: backup_path.clone(),
+            }),
+        );
+
+        let mut input = test_input();
+        input.password = "keep-me-on-rollback".into();
+        let saved = store.save(&input, None).unwrap();
+
+        assert!(!store.delete(&saved.id));
+        // Restore index file and confirm the secret was rolled back and remains loadable.
+        std::fs::remove_dir(&index_path).unwrap();
+        std::fs::rename(&backup_path, &index_path).unwrap();
+        assert_eq!(
+            store.load(Some(&saved.id)).unwrap().password,
+            "keep-me-on-rollback"
+        );
     }
 }

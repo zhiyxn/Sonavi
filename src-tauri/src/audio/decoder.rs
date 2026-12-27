@@ -197,7 +197,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             if ctrl.cancel.is_cancelled() {
                 return;
             }
-            let (reason, category, message) = match read_failure.get() {
+            let (reason, category, message) = match read_failure.lock().take() {
                 Some(std::io::ErrorKind::TimedOut) => {
                     ("buffer-timeout", "timeout", "音频缓冲超时。")
                 }
@@ -348,20 +348,45 @@ fn run_decode_job(cfg: DecodeJobConfig) {
 
     if let Some(seek_secs) = cfg.initial_seek_secs {
         if seek_secs > 0.0 && !cfg.is_transcode {
-            if format
-                .seek(
-                    SeekMode::Accurate,
-                    SeekTo::Time {
-                        time: Time::from(seek_secs),
-                        track_id: Some(track_id),
-                    },
-                )
-                .is_err()
-            {
+            if let Err(err) = format.seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::from(seek_secs),
+                    track_id: Some(track_id),
+                },
+            ) {
+                if ctrl.cancel.is_cancelled() {
+                    return;
+                }
+                let (reason, category, message) = match read_failure.lock().take() {
+                    Some(std::io::ErrorKind::TimedOut) => {
+                        ("buffer-timeout", "timeout", "音频缓冲超时。")
+                    }
+                    Some(_) => ("stream", "broken-stream", "音频传输中断，请重试。"),
+                    None => ("seek", "decode", "无法恢复播放位置，请从头播放。"),
+                };
+                cfg.diagnostics.record(DiagnosticRecordInput {
+                    stage: "audio-decode".to_string(),
+                    proxy_mode: cfg.proxy_mode,
+                    operation: Some("symphonia".to_string()),
+                    request_context: None,
+                    attempt: None,
+                    event: None,
+                    status: None,
+                    content_type: detected_ct.clone(),
+                    response_headers_ms: None,
+                    response_bytes: None,
+                    queue_ms: None,
+                    upstream_ms: None,
+                    error_category: category.to_string(),
+                    error_name: Some("InitialSeekError".to_string()),
+                    error_detail: Some(err.to_string()),
+                    duration_ms: job_started.elapsed().as_millis() as u64,
+                });
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
-                    reason: "seek",
-                    message: "无法恢复播放位置，请从头播放。".into(),
+                    reason,
+                    message: message.into(),
                     can_fallback: false,
                 });
                 return;
@@ -567,7 +592,9 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                         });
                     }
                     Err(_) => {
-                        // Fallback: ignore failed seek rather than crashing playback
+                        // Clear any transient transport error recorded during an ignored seek
+                        // so a later natural EOF or reset is not misclassified as a stream break.
+                        *read_failure.lock() = None;
                     }
                 }
             }
@@ -581,8 +608,9 @@ fn run_decode_job(cfg: DecodeJobConfig) {
 
         let result = format.next_packet();
         // Preserve transport failures even when the format reader maps them to EOF.
-        let result = match (result, read_failure.get()) {
-            (Err(_), Some(kind)) => Err(SymphoniaError::IoError((*kind).into())),
+        let result = match (result, read_failure.lock().take()) {
+            (Err(SymphoniaError::ResetRequired), _) => Err(SymphoniaError::ResetRequired),
+            (Err(_), Some(kind)) => Err(SymphoniaError::IoError(kind.into())),
             (result, _) => result,
         };
         let packet = match result {

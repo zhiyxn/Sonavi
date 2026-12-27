@@ -585,3 +585,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 01–12 与四项补充缺口已在当前工作区处理，详见[逐项复验记录](TEST-REPORT.md#检查项修复复验2026-12-27)与 [D051](DECISIONS.md#d051原生播放状态与系统锁屏监听2026-12-27)。这些修改未发布。
 - macOS Intel 的 lint、类型检查、前端构建、110 项前端测试、Rust 开发与 release 检查、34 项单测及 2 项集成测试通过。音频流保留终止性读取错误类别，避免格式探测丢失断流原因。队列由 Rust 持久化，主动清空和会话失效使用不同语义。
 - 后续在 Windows 11 x64、macOS 13+ x64 与 arm64 分别验证真实锁屏及睡眠事件。macOS 屏幕锁定使用分布式通知，其名称缺少公开稳定性承诺。另需在真实服务上核对转码时间偏移、听音、断网恢复及播放计数。历史安装包与 CI 记录不覆盖本轮改动。
+
+## `684b610` 复查遗漏修复与 CI 触发收口（2026-12-27）
+
+- 已完成：`BoundedRangeStream` 可清除 `read_failure` 与定长 `206` 子区间续读、`initial_seek_secs` 失败归零与诊断分类、非跳转续播保留 `scrobble.seeked`、`duration == 0` 保留探测时长、`Loading` 态 `toggle()` 同步、单条损坏密文可覆盖修复与删除索引失败回滚密文、封面诊断 `without_url()`、更新检查 `Content-Type` 大小写无关、11 条 `en-US` 翻译补全，以及移除 `.github/workflows/ci.yml` 的 `push.branches: [main]` 触发。
+- 验证：Node v22.19.0 下 `lint` / `typecheck` / 20 文件 111 项前端单测 / `build`，以及 Rust `cargo check --release`、41 项单测与 2 项集成测试全部通过；详见 `docs/TEST-REPORT.md`。
+- 状态与下一入口：改动保留在当前本地 `main` 工作区，**尚未提交或推送**；Windows 11 x64 与 macOS arm64 仍标为**未验证**。确认改动后可由用户决定提交并推送 `main`（推送 `main` 将不再触发 CI，如需三平台验证可手动触发 `workflow_dispatch` 或推送 `build-*` 标签）。

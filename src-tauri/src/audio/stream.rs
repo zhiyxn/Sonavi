@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -68,8 +68,8 @@ pub struct BoundedRangeStream {
     active: Option<ActiveHttpStream>,
     buffering_flag: Arc<AtomicBool>,
     // Symphonia's probe and some format readers can mask the original I/O
-    // error as an unknown format or EOF. Keep just the terminal error kind.
-    pub(super) read_failure: Arc<OnceLock<io::ErrorKind>>,
+    // error as an unknown format or EOF. Keep just the latest terminal error kind.
+    pub(super) read_failure: Arc<Mutex<Option<io::ErrorKind>>>,
 }
 
 impl BoundedRangeStream {
@@ -107,7 +107,7 @@ impl BoundedRangeStream {
             lru_chunks: HashMap::new(),
             lru_order: VecDeque::new(),
             active: None,
-            read_failure: Arc::default(),
+            read_failure: Arc::new(Mutex::new(None)),
             buffering_flag,
         };
 
@@ -123,6 +123,7 @@ impl BoundedRangeStream {
         if let Some(old) = self.active.take() {
             old.close();
         }
+        *self.read_failure.lock() = None;
         if self.parent_cancel.is_cancelled() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -287,6 +288,9 @@ impl BoundedRangeStream {
                     } else {
                         io::ErrorKind::Other
                     };
+                    if cat != "cancelled" {
+                        *self.read_failure.lock() = Some(kind);
+                    }
                     return Err(io::Error::new(kind, msg));
                 }
             };
@@ -471,6 +475,7 @@ impl BoundedRangeStream {
             match recv_result {
                 Ok(Some(StreamMsg::Chunk(bytes))) => {
                     self.buffering_flag.store(false, Ordering::SeqCst);
+                    *self.read_failure.lock() = None;
                     if bytes.is_empty() {
                         continue;
                     }
@@ -498,7 +503,7 @@ impl BoundedRangeStream {
                     if self.parent_cancel.is_cancelled() {
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                     }
-                    let _ = self.read_failure.set(io::ErrorKind::ConnectionAborted);
+                    *self.read_failure.lock() = Some(io::ErrorKind::ConnectionAborted);
                     return Err(io::Error::new(
                         io::ErrorKind::ConnectionAborted,
                         "音频传输中断。",
@@ -514,7 +519,7 @@ impl BoundedRangeStream {
                     }
                     if wait_started.elapsed() >= CHUNK_READ_TIMEOUT {
                         self.buffering_flag.store(false, Ordering::SeqCst);
-                        let _ = self.read_failure.set(io::ErrorKind::TimedOut);
+                        *self.read_failure.lock() = Some(io::ErrorKind::TimedOut);
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "音频流缓冲超时。"));
                     }
                 }
@@ -556,6 +561,7 @@ impl BoundedRangeStream {
             _ => true,
         };
 
+        let mut reopened = needs_reopen;
         if needs_reopen {
             if !self.accept_ranges && chunk_start > 0 {
                 return Err(io::Error::new(
@@ -572,6 +578,15 @@ impl BoundedRangeStream {
             let want = (CHUNK_SIZE - buf.len()).min(tmp.len());
             let n = self.read_from_active(&mut tmp[..want])?;
             if n == 0 {
+                if buf.is_empty()
+                    && !reopened
+                    && self.accept_ranges
+                    && self.content_length.is_some_and(|len| chunk_start < len)
+                {
+                    reopened = true;
+                    self.open_at(chunk_start, false)?;
+                    continue;
+                }
                 break;
             }
             buf.extend_from_slice(&tmp[..n]);
@@ -735,7 +750,7 @@ mod tests {
             lru_chunks: HashMap::new(),
             lru_order: VecDeque::new(),
             buffering_flag: Arc::new(AtomicBool::new(false)),
-            read_failure: Arc::default(),
+            read_failure: Arc::new(Mutex::new(None)),
             active: Some(ActiveHttpStream {
                 rx: Mutex::new(rx),
                 cancel: CancellationToken::new(),
@@ -747,5 +762,70 @@ mod tests {
         };
         let err = stream.read(&mut [0u8; 32]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    #[test]
+    fn range_reopen_failure_records_read_failure_and_success_clears_it() {
+        use std::io::Write;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/stream", server.local_addr().unwrap())).unwrap();
+        let total = CHUNK_SIZE * 3;
+        let responder = std::thread::spawn(move || {
+            for attempt in 0..3 {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut req = [0; 4096];
+                assert!(socket.read(&mut req).unwrap() > 0);
+                if attempt == 0 {
+                    write!(
+                        socket,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-{}/{total}\r\nContent-Length: {CHUNK_SIZE}\r\nConnection: close\r\n\r\n",
+                        CHUNK_SIZE - 1
+                    )
+                    .unwrap();
+                    socket.write_all(&vec![1u8; CHUNK_SIZE]).unwrap();
+                } else if attempt == 1 {
+                    write!(
+                        socket,
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                } else {
+                    let start = CHUNK_SIZE;
+                    let end = CHUNK_SIZE * 2 - 1;
+                    write!(
+                        socket,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {CHUNK_SIZE}\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    socket.write_all(&vec![2u8; CHUNK_SIZE]).unwrap();
+                }
+            }
+        });
+
+        let mut stream = BoundedRangeStream::open(
+            Client::builder().no_proxy().build().unwrap(),
+            url,
+            rt.handle().clone(),
+            CancellationToken::new(),
+            Arc::new(NetworkDiagnosticRecorder::new()),
+            ProxyMode::Direct,
+            false,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        stream.read_exact(&mut vec![0u8; CHUNK_SIZE]).unwrap();
+        assert_eq!(*stream.read_failure.lock(), None);
+
+        // Second chunk fails with HTTP 500 -> read_failure must be recorded
+        assert!(stream.read(&mut [0u8; 16]).is_err());
+        assert_eq!(*stream.read_failure.lock(), Some(io::ErrorKind::Other));
+
+        // Retrying the same chunk succeeds -> read_failure must be cleared
+        let mut buf = [0u8; 16];
+        assert_eq!(stream.read(&mut buf).unwrap(), 16);
+        assert_eq!(buf, [2u8; 16]);
+        assert_eq!(*stream.read_failure.lock(), None);
+        responder.join().unwrap();
     }
 }

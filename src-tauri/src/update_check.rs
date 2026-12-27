@@ -108,7 +108,7 @@ async fn fetch_releases(
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.contains("application/json"));
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
         if !response.status().is_success() || !json {
             return Err("更新服务暂时不可用。".to_string());
         }

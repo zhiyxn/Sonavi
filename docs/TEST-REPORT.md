@@ -1161,3 +1161,17 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 构建仍有 Zod 注释、前端主包 585.07 kB 及 Rust 依赖 block 0.1.6 的未来兼容性提示。此次未生成或发布安装包。
 
 **未验证**包括三个目标的锁屏、解锁、睡眠与唤醒实机交付，Windows 11 x64 和 macOS arm64 整体构建及运行，真实 Navidrome 连接、原始流与转码定位听音、实际断网恢复及服务器计数。实机应分别覆盖单独锁屏、锁屏后休眠、关闭主窗口后锁屏，确认只刷新一次、保留位置、解锁后不自动播放。
+
+## `684b610` 复查遗漏修复与 CI 触发收口（2026-12-27）
+
+- 变更摘要：
+  1. `src-tauri/src/audio/stream.rs` / `decoder.rs`：`read_failure` 由 `OnceLock` 改为可重置 `Mutex<Option<io::ErrorKind>>`，在 `open_at` 非取消失败时同样记录、成功读块或忽略运行期 seek 失败后清除，避免污染后续 `UnexpectedEof`/`ResetRequired`；同时修复服务端返回定长 `206` 子区间时 `fill_chunk` 提前结束的问题。
+  2. `src-tauri/src/audio/decoder.rs` / `engine.rs`：`initial_seek_secs` 失败先检查取消与 `read_failure` 并写入诊断，真为 `reason == "seek"` 时将 `current_time`/`timeline_offset` 归零，避免点击「重试播放」死循环；`load_entry` 不再把锁屏恢复、断流自动恢复或切换策略误标为 `scrobble.seeked`；无时长元数据曲目（`track.duration == 0`）保留已探测 `duration`；`Loading` 状态下 `toggle()` 翻转 `paused` 并同步状态。
+  3. `src-tauri/src/credentials.rs`：单条密文损坏时允许用新密码覆盖修复（库级损坏或缺密钥仍拒绝写入）；`delete()` 在 `write_index` 失败时回滚已删除密文。
+  4. `src-tauri/src/cover.rs` / `update_check.rs`：封面网络错误入诊断前调用 `err.without_url()`；更新检查 `Content-Type` 改为大小写无关判断。
+  5. `src/shared/localization.ts` / `.github/workflows/ci.yml`：补齐 11 条后端新增错误/状态文案的 `en-US` 翻译；移除 `ci.yml` 的 `push.branches: [main]`，推送 `main` 不再自动触发 GitHub Actions（保留 `build-*` 标签、`pull_request` 到 `main` 与手动 `workflow_dispatch`）。
+- 本地验证（macOS Intel x64、NVM Node.js v22.19.0）：
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件、111 项）、`npm run build` 均通过。
+  - `cargo check --manifest-path src-tauri/Cargo.toml --locked --offline --release` 通过。
+  - `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`（41 项 Rust 单元测试 + 2 项集成测试，含 7 项新增回归）全部通过。
+- **未验证**：Windows 11 x64（含 MSVC 编译与 `windows.rs` 锁屏/休眠）、macOS arm64、真实 Navidrome 服务与实机听音。
