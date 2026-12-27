@@ -558,3 +558,13 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
   2. `package.json` & `package-lock.json`：升级 `zod@4.6.7`、`vite@7.3.8`、`happy-dom@21.0.4`，并通过 `overrides` 升级 `cross-spawn@7.1.2` 与 `ws@8.23.4`，清零全部 critical/high 漏洞。
 - 本地验证：`npm audit --audit-level=high`（0 critical / 0 high）、`npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 107 项）、`npm run build`（Vite 7.3.8）与 `cargo check --offline --release` 全部通过。
 - 当前状态与下一入口：改动保留在本地 `main` 工作区，**尚未提交或推送**；待用户确认提交并推送以复验三目标 GitHub CI（`Windows x64`、`macOS Intel x64`、`macOS arm64` 仍标为**未验证**），CI 全绿后再确认目标发布版本号以准备新 Release。
+
+## `v0.2.0-rc.1` 发布准备（2026-12-27）
+
+- 上一轮 CI 修复已按授权提交并推送（`2602a0b` → `origin/main`），`Sonavi Tauri CI`（run `52062264628`）在 `Windows x64`、`macOS Apple Silicon arm64`、`macOS Intel x64` 三目标全部通过测试、高危依赖审计、Rust 测试、Release 打包与 SHA-256 校验。
+- 按用户指定的 `v0.2.0-rc.1` 完成发布前准备：
+  1. 同步版本 `0.2.0-rc.1` 至 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`；
+  2. `src-tauri/src/network.rs` 将 `User-Agent` 改为 `concat!("Sonavi/", env!("CARGO_PKG_VERSION"))`；
+  3. 新增 `docs/RELEASE-NOTES-v0.2.0-rc.1.md`。
+- 本地验证：`node scripts/tauri-bundle.mjs validate-tag v0.2.0-rc.1`、`npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 107 项）、`npm run build` 与 `cargo test --offline`（21 项单测 + 1 项集成测试）全部通过。
+- 当前状态与下一入口：改动位于本地 `main` 工作区，**尚未创建版本提交、未打 `v0.2.0-rc.1` 标签、未推送**；待确认 `2602a0b` CI 通过并经用户授权后，执行版本提交、创建并推送 `v0.2.0-rc.1` 标签以触发 `Sonavi Tauri Release` 三目标构建与 Pre-release 发布。

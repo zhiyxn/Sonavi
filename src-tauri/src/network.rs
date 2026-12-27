@@ -94,7 +94,7 @@ pub fn build_http_client(proxy: &ProxyPolicy) -> Result<Client, String> {
     let mut builder = Client::builder()
         .redirect(RedirectPolicy::none())
         .pool_max_idle_per_host(16)
-        .user_agent("Sonavi/0.1.0-rc.8");
+        .user_agent(concat!("Sonavi/", env!("CARGO_PKG_VERSION")));
 
     match proxy.mode {
         ProxyMode::System => {

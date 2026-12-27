@@ -1053,4 +1053,24 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 | `cargo check --offline --release --manifest-path src-tauri/Cargo.toml` | 通过 | Release（含 `Lean` 精简日志配置）编译无报错 |
 | `git diff --check` | 通过 | 无空白错误 |
 
-- 未验证项：推送后远端 GitHub Actions 在 `Windows x64`、`macOS Intel x64`、`macOS Apple Silicon arm64` 三目标重新跑通完整 CI 及 `tauri build` 打包（标为**未验证**）。本轮未创建提交、未推送、未发布。
+- 远端 CI 复验结果：提交 `2602a0b` 触发 GitHub Actions `Sonavi Tauri CI`（run `52062264628`），`Windows x64`、`macOS Apple Silicon arm64`、`macOS Intel x64` 三个目标全部通过 `Lint`、`Typecheck`、`Frontend unit tests`、`Dependency audit`、`Rust unit and integration tests`、`Build Tauri release bundle` 与 `Verify bundle size and SHA-256`（仅剩 macOS Intel 缓存保存收尾）。
+- 未验证项：Windows 11 x64 与 macOS Apple Silicon arm64 实机安装、桌面托盘/媒体键与物理听音验收（标为**未验证**）。
+
+## `v0.2.0-rc.1` 发布准备验证（2026-12-27）
+
+- 变更范围：
+  1. 统一将版本号更新至 `0.2.0-rc.1`（`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`）；
+  2. `src-tauri/src/network.rs` 的 HTTP `User-Agent` 改为编译期自动读取 `CARGO_PKG_VERSION`（`concat!("Sonavi/", env!("CARGO_PKG_VERSION"))`），避免后续发版遗漏更新；
+  3. 编写候选发布说明 `docs/RELEASE-NOTES-v0.2.0-rc.1.md`。
+- 本地验证结果（macOS 13.7.8 Intel x64 / NVM Node v22.19.0）：
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `node scripts/tauri-bundle.mjs validate-tag v0.2.0-rc.1` | 通过 | `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处版本一致 |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.web.json`、`tsconfig.test.json` 全部通过 |
+| `npm test` | 通过 | 20 个测试文件、107 项全部通过 |
+| `npm run build` | 通过 | Vite 7.3.8 产出 `dist-renderer/` |
+| `cargo test --offline --manifest-path src-tauri/Cargo.toml` | 通过 | 21 项 Rust 单元测试 + 1 项端到端集成测试全部通过 |
+
+- 未验证项：标签 `v0.2.0-rc.1` 触发的远端 GitHub Actions `Sonavi Tauri Release` 三目标完整打包与发布流程、Windows 11 x64 与 macOS Apple Silicon arm64 实机验收（均标为**未验证**）。当前尚未创建版本提交、标签或推送。
