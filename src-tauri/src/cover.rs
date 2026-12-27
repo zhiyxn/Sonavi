@@ -57,6 +57,10 @@ impl CoverCacheService {
         self.max_bytes
     }
 
+    pub fn now_playing_dir(&self) -> PathBuf {
+        self.root_dir.join("now-playing")
+    }
+
     fn account_dir(&self, account_hash: &str) -> PathBuf {
         self.root_dir.join(account_hash)
     }
@@ -211,6 +215,24 @@ fn touch_file(path: &Path) -> std::io::Result<()> {
     file.set_modified(SystemTime::now())
 }
 
+pub fn extension_for_cover_content_type(content_type: &str) -> Option<&'static str> {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "image/bmp" => Some("bmp"),
+        "image/tiff" => Some("tiff"),
+        _ => None,
+    }
+}
+
 pub struct CoverProtocolService {
     connection: Arc<ConnectionService>,
     handles: Arc<MediaHandleRegistry>,
@@ -218,6 +240,7 @@ pub struct CoverProtocolService {
     diagnostics: Arc<NetworkDiagnosticRecorder>,
     cache: Arc<CoverCacheService>,
     semaphore: Arc<Semaphore>,
+    now_playing_lock: tokio::sync::Mutex<()>,
 }
 
 impl CoverProtocolService {
@@ -235,7 +258,68 @@ impl CoverProtocolService {
             diagnostics,
             cache,
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_COVER_FETCHES)),
+            now_playing_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Resolves and writes the current track's cover to a local file inside app data so OS media
+    /// controls (macOS Now Playing / Windows SMTC) can display artwork via `file://` without ever
+    /// receiving authenticated upstream URLs or WebView-only `sonavi-media://` handles.
+    pub async fn materialize_now_playing_cover(&self, raw_url: &str) -> Option<String> {
+        let cached = self.fetch_cover(raw_url).await.ok()?;
+        let ext = extension_for_cover_content_type(&cached.content_type)?;
+        let mut hasher = Sha256::new();
+        hasher.update(&cached.bytes);
+        let digest = hex::encode(hasher.finalize());
+        let file_name = format!("cover-{}.{}", &digest[..16], ext);
+
+        let _guard = self.now_playing_lock.lock().await;
+        let dir = self.cache.now_playing_dir();
+        tokio::fs::create_dir_all(&dir).await.ok()?;
+        let target_path = dir.join(&file_name);
+
+        let already_present = tokio::fs::metadata(&target_path)
+            .await
+            .map(|m| m.len() == cached.bytes.len() as u64 && m.len() > 0)
+            .unwrap_or(false);
+
+        if !already_present {
+            let tmp_path = dir.join(format!("{}.tmp", Uuid::new_v4()));
+            if tokio::fs::write(&tmp_path, &cached.bytes).await.is_err() {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = tokio::fs::set_permissions(
+                    &tmp_path,
+                    std::fs::Permissions::from_mode(0o600),
+                )
+                .await;
+            }
+            if tokio::fs::rename(&tmp_path, &target_path).await.is_err() {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return None;
+            }
+        }
+
+        // Prune previous track's materialized cover files so only the active artwork stays on disk.
+        if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                if entry.file_name().to_string_lossy() != file_name {
+                    let _ = tokio::fs::remove_file(entry.path()).await;
+                }
+            }
+        }
+
+        url::Url::from_file_path(&target_path)
+            .ok()
+            .map(|u| u.to_string())
+    }
+
+    pub fn clear_now_playing_cover_sync(&self) {
+        let _ = std::fs::remove_dir_all(self.cache.now_playing_dir());
     }
 
     pub async fn fetch_cover(&self, raw_url: &str) -> Result<CachedCover, (u16, String)> {
@@ -452,5 +536,22 @@ impl CoverProtocolService {
             bytes: buf,
             content_type,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_image_content_types_to_safe_extensions() {
+        assert_eq!(extension_for_cover_content_type("image/png"), Some("png"));
+        assert_eq!(
+            extension_for_cover_content_type("image/jpeg; charset=binary"),
+            Some("jpg")
+        );
+        assert_eq!(extension_for_cover_content_type("IMAGE/WEBP"), Some("webp"));
+        assert_eq!(extension_for_cover_content_type("text/html"), None);
+        assert_eq!(extension_for_cover_content_type("image/svg+xml"), None);
     }
 }

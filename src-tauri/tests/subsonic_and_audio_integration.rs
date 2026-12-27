@@ -318,6 +318,24 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
     assert_eq!(c2.bytes, c1.bytes);
     assert_eq!(cover_hits.load(Ordering::SeqCst), 1); // 0 additional upstream requests!
 
+    // Materialize a local file:// cover for OS media controls (macOS Now Playing / Windows SMTC)
+    // using the already-cached cover without another upstream fetch or leaking credentials.
+    let now_playing_uri = cover_proto
+        .materialize_now_playing_cover(&cover_url)
+        .await
+        .expect("should materialize local file:// URI for OS media controls");
+    assert!(now_playing_uri.starts_with("file://"));
+    assert!(now_playing_uri.ends_with(".png"));
+    assert!(!now_playing_uri.contains("secret"));
+    assert_eq!(cover_hits.load(Ordering::SeqCst), 1);
+    let materialized_path = url::Url::parse(&now_playing_uri)
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    assert_eq!(std::fs::read(&materialized_path).unwrap(), c1.bytes);
+    cover_proto.clear_now_playing_cover_sync();
+    assert!(!materialized_path.exists());
+
     // 4. BoundedRangeStream + Symphonia real HTTP Range streaming & WAV decode
     let stream_url =
         url::Url::parse(&format!("{base_url}/rest/stream.view?id=t1&format=raw")).unwrap();
@@ -488,7 +506,7 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
     assert_eq!(exported["schemaVersion"], 6);
     assert_eq!(exported["runtime"]["host"], "tauri-v2-rust");
     assert_eq!(exported["runtime"]["appVersion"], "0.1.0-rc.8");
-    assert_eq!(exported["summary"]["coverCacheHits"], 1);
+    assert_eq!(exported["summary"]["coverCacheHits"], 2);
     assert_eq!(exported["summary"]["coverCacheMisses"], 1);
     assert!(exported["summary"]["audioStreams"].as_u64().unwrap() >= 2);
     assert!(exported["summary"]["apiP50Ms"].is_number());

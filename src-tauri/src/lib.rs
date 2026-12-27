@@ -128,6 +128,7 @@ impl AppState {
         self.library.cancel_session_searches(session_id);
         self.media_handles.revoke_session(session_id);
         self.audio.invalidate_session(session_id);
+        self.cover_protocol.clear_now_playing_cover_sync();
     }
 }
 
@@ -863,7 +864,7 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("failed to resolve app data dir: {e}"))?;
             let rt_handle = tauri::async_runtime::block_on(async { tokio::runtime::Handle::current() });
-            let state = AppState::new(user_data_dir, Some(rt_handle))?;
+            let state = AppState::new(user_data_dir, Some(rt_handle.clone()))?;
 
             // Wire Tray, OS Media Controls (souvlaki), and Audio Snapshot Broadcast
             setup_tray(
@@ -882,13 +883,15 @@ pub fn run() {
             let desktop_state_cb = state.desktop_state.clone();
             let audio_cb = state.audio.clone();
             let platform_cb = state.platform.clone();
+            let cover_protocol_cb = state.cover_protocol.clone();
+            let rt_cb = rt_handle.clone();
             let last_tray_key = parking_lot::Mutex::new((false, false, false, false));
 
             state.audio.add_listener(Arc::new(move |snap| {
                 // Push snapshot to open WebView window (harmless no-op if WebView was destroyed!)
                 let _ = app_handle.emit("sonavi://player-snapshot", snap);
                 // Sync OS Media Controls (macOS NowPlaying / Windows SMTC)
-                platform_cb.sync_media_controls(snap);
+                platform_cb.sync_media_controls(snap, &cover_protocol_cb, Some(&rt_cb));
                 // Update Tray menu only when play/pause/next/prev enablement changes
                 let status = audio_cb.desktop_status();
                 let key = (
@@ -1050,6 +1053,7 @@ pub fn run() {
                 api.prevent_exit();
             } else {
                 state.audio.flush_paused_queue();
+                state.cover_protocol.clear_now_playing_cover_sync();
             }
         }
         #[cfg(target_os = "macos")]

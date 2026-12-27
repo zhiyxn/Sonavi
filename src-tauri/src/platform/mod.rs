@@ -11,6 +11,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::audio::{AudioEngineState, NativeAudioEngine, PlayerSnapshot};
+use crate::cover::CoverProtocolService;
 use crate::desktop_state::{DesktopStateService, PersistedWindowState};
 use crate::diagnostics::NetworkDiagnosticRecorder;
 use crate::network::NetworkPolicyService;
@@ -19,10 +20,28 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const TRAY_ID: &str = "sonavi-tray";
 const TRAY_SHOW_MENU_ON_LEFT_CLICK: bool = true;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LastMediaMetadata {
+    entry_id: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_ms: u64,
+    cover_file_url: Option<String>,
+}
+
+#[derive(Default)]
+struct MediaControlsState {
+    controls: Option<MediaControls>,
+    active_cover_source_url: Option<String>,
+    resolved_cover_file_url: Option<String>,
+    last_metadata: Option<LastMediaMetadata>,
+}
+
 pub struct PlatformController {
     quitting: AtomicBool,
     restart_requested: AtomicBool,
-    media_controls: Mutex<Option<MediaControls>>,
+    media: Mutex<MediaControlsState>,
 }
 
 impl Default for PlatformController {
@@ -36,7 +55,7 @@ impl PlatformController {
         Self {
             quitting: AtomicBool::new(false),
             restart_requested: AtomicBool::new(false),
-            media_controls: Mutex::new(None),
+            media: Mutex::new(MediaControlsState::default()),
         }
     }
 
@@ -132,46 +151,140 @@ impl PlatformController {
             _ => {}
         });
 
-        *self.media_controls.lock() = Some(controls);
+        self.media.lock().controls = Some(controls);
     }
 
-    pub fn sync_media_controls(&self, snap: &PlayerSnapshot) {
-        let mut guard = self.media_controls.lock();
-        let Some(controls) = guard.as_mut() else {
-            return;
-        };
-
+    pub fn sync_media_controls(
+        self: &Arc<Self>,
+        snap: &PlayerSnapshot,
+        cover_protocol: &Arc<CoverProtocolService>,
+        rt_handle: Option<&tokio::runtime::Handle>,
+    ) {
         let current = snap
             .current_entry_id
             .as_deref()
             .and_then(|id| snap.queue.iter().find(|e| e.queue_entry_id == id));
 
-        if let Some(entry) = current {
-            let dur = (snap.duration.max(entry.track.duration) > 0.0)
-                .then(|| Duration::from_secs_f64(snap.duration.max(entry.track.duration)));
-            let _ = controls.set_metadata(MediaMetadata {
-                title: Some(&entry.track.title),
-                artist: Some(&entry.track.artist),
-                album: Some(&entry.track.album),
-                duration: dur,
-                cover_url: None,
-            });
-            let pos = Some(MediaPosition(Duration::from_secs_f64(
-                snap.current_time.max(0.0),
-            )));
-            let playback = match snap.state {
-                AudioEngineState::Playing
-                | AudioEngineState::Loading
-                | AudioEngineState::Buffering
-                | AudioEngineState::Seeking => MediaPlayback::Playing { progress: pos },
-                AudioEngineState::Paused | AudioEngineState::Ended | AudioEngineState::Error => {
-                    MediaPlayback::Paused { progress: pos }
+        let mut fetch_cover_url: Option<String> = None;
+        let mut clear_cover_file = false;
+
+        {
+            let mut guard = self.media.lock();
+            if guard.controls.is_none() {
+                return;
+            }
+
+            if let Some(entry) = current {
+                if guard.active_cover_source_url != entry.track.cover_url {
+                    guard.active_cover_source_url = entry.track.cover_url.clone();
+                    guard.resolved_cover_file_url = None;
+                    if let Some(ref raw_url) = entry.track.cover_url {
+                        fetch_cover_url = Some(raw_url.clone());
+                    } else {
+                        clear_cover_file = true;
+                    }
                 }
-                AudioEngineState::Idle => MediaPlayback::Stopped,
-            };
-            let _ = controls.set_playback(playback);
-        } else {
-            let _ = controls.set_playback(MediaPlayback::Stopped);
+
+                let dur_secs = snap.duration.max(entry.track.duration);
+                let duration_ms = if dur_secs.is_finite() && dur_secs > 0.0 {
+                    (dur_secs * 1000.0).round() as u64
+                } else {
+                    0
+                };
+                let next_meta = LastMediaMetadata {
+                    entry_id: entry.queue_entry_id.clone(),
+                    title: entry.track.title.clone(),
+                    artist: entry.track.artist.clone(),
+                    album: entry.track.album.clone(),
+                    duration_ms,
+                    cover_file_url: guard.resolved_cover_file_url.clone(),
+                };
+
+                if guard.last_metadata.as_ref() != Some(&next_meta) {
+                    let dur = (duration_ms > 0).then(|| Duration::from_millis(duration_ms));
+                    if let Some(controls) = guard.controls.as_mut() {
+                        let _ = controls.set_metadata(MediaMetadata {
+                            title: Some(&next_meta.title),
+                            artist: Some(&next_meta.artist),
+                            album: Some(&next_meta.album),
+                            duration: dur,
+                            cover_url: next_meta.cover_file_url.as_deref(),
+                        });
+                    }
+                    guard.last_metadata = Some(next_meta);
+                }
+
+                let pos = Some(MediaPosition(Duration::from_secs_f64(
+                    snap.current_time.max(0.0),
+                )));
+                let playback = match snap.state {
+                    AudioEngineState::Playing
+                    | AudioEngineState::Loading
+                    | AudioEngineState::Buffering
+                    | AudioEngineState::Seeking => MediaPlayback::Playing { progress: pos },
+                    AudioEngineState::Paused
+                    | AudioEngineState::Ended
+                    | AudioEngineState::Error => MediaPlayback::Paused { progress: pos },
+                    AudioEngineState::Idle => MediaPlayback::Stopped,
+                };
+                if let Some(controls) = guard.controls.as_mut() {
+                    let _ = controls.set_playback(playback);
+                }
+            } else {
+                if guard.active_cover_source_url.is_some()
+                    || guard.resolved_cover_file_url.is_some()
+                {
+                    clear_cover_file = true;
+                }
+                guard.active_cover_source_url = None;
+                guard.resolved_cover_file_url = None;
+                guard.last_metadata = None;
+                if let Some(controls) = guard.controls.as_mut() {
+                    let _ = controls.set_playback(MediaPlayback::Stopped);
+                }
+            }
+        }
+
+        if clear_cover_file {
+            cover_protocol.clear_now_playing_cover_sync();
+        }
+
+        if let (Some(raw_url), Some(rt)) = (fetch_cover_url, rt_handle) {
+            let platform_weak = Arc::downgrade(self);
+            let cover_protocol = Arc::clone(cover_protocol);
+            rt.spawn(async move {
+                let Some(file_url) = cover_protocol.materialize_now_playing_cover(&raw_url).await
+                else {
+                    return;
+                };
+                let Some(platform) = platform_weak.upgrade() else {
+                    return;
+                };
+                let mut guard = platform.media.lock();
+                if guard.active_cover_source_url.as_deref() != Some(raw_url.as_str()) {
+                    return;
+                }
+                guard.resolved_cover_file_url = Some(file_url.clone());
+                let Some(mut updated_meta) = guard.last_metadata.clone() else {
+                    return;
+                };
+                if updated_meta.cover_file_url.as_deref() == Some(file_url.as_str()) {
+                    return;
+                }
+                updated_meta.cover_file_url = Some(file_url);
+                let dur = (updated_meta.duration_ms > 0)
+                    .then(|| Duration::from_millis(updated_meta.duration_ms));
+                if let Some(controls) = guard.controls.as_mut() {
+                    let _ = controls.set_metadata(MediaMetadata {
+                        title: Some(&updated_meta.title),
+                        artist: Some(&updated_meta.artist),
+                        album: Some(&updated_meta.album),
+                        duration: dur,
+                        cover_url: updated_meta.cover_file_url.as_deref(),
+                    });
+                }
+                guard.last_metadata = Some(updated_meta);
+            });
         }
     }
 }
