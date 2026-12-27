@@ -564,3 +564,7 @@ P01 已达到验收条件，P02～P10 已按序达到当时可用环境的代码
 - [x] `MusicPanel.vue` 空查询浏览改为按 500 首分块拉取 + 30 首瞬时切片翻页 + 临近块尾（剩余 ≤ 2 页）按实际返回偏移静默预取，持续至空列表或重复页保护终止；不做全量曲库同步，关键词搜索保持显式提交。
 - [x] 补充 Electron/Rust/Vue 单元测试与模拟 HTTP 集成测试，完成 `lint`、`typecheck`、`vitest`、`build`、`build:renderer` 与 `cargo test`。
 - [ ] 在真实大曲库 OpenSubsonic 服务器实测 500 首分块翻页与预取，以及 Windows 11 x64 / macOS arm64 实机复验（当前标为未验证）。
+
+## README 界面预览（2026-12-27）
+
+- [x] 在 macOS Intel 上用本地测试数据运行 Tauri 版 Sonavi，截取专辑库、专辑详情、播放队列和同步歌词，核对 README 排版与原图链接。

@@ -1079,3 +1079,9 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `Sonavi-0.2.0-rc.1-mac-arm64.dmg`（4.94 MiB，SHA-256 `5bfc3a9e95fd687018d9cd70336d9e036933399291526473feef7e12a6cc6072`）
   - `SHA256SUMS.txt`（290 B）
 - 未验证项：Windows 11 x64 与 macOS Apple Silicon arm64 实机安装、桌面托盘/媒体键、重启恢复与物理听音验收（均标为**未验证**）。
+
+## README 界面截图（2026-12-27）
+
+- 环境为 macOS 15.8.5 Intel x64、NVM Node.js v22.19.0、Sonavi v0.2.0-rc.1。`npm run lint`、`npm run typecheck`、`npm test`（20 文件、107 项）和 `npm run build` 均通过。
+- 在临时副本中隔离应用数据并接入 WebView 截图工具，使用 `cargo build --offline --locked` 构建。连接回环地址的模拟服务，实测封面加载、静音 FLAC 播放、进度跳转、队列和同步歌词高亮。逐张目视检查浅色与深色截图，未出现账号、服务地址或错误提示。
+- 使用 `cmark-gfm` 渲染 README，在本地 Chrome 预览，检查 4 个相对图片链接、替代文本及 PNG 尺寸（2560 × 1600）。本轮未验证真实服务器、物理听音、Windows 11 x64 或 macOS arm64。

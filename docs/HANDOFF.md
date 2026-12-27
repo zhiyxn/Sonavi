@@ -570,3 +570,8 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 发布结果：版本提交 `bfe32ed` 与标签 `v0.2.0-rc.1` 已推送，GitHub Actions `Sonavi Tauri Release`（run `52064982180`）三目标门禁与发布任务全部成功，已自动创建 Pre-release `https://github.com/zhiyxn/Sonavi/releases/tag/v0.2.0-rc.1`（含 `win-x64.exe` 3.27 MiB、`mac-x64.dmg` 5.15 MiB、`mac-arm64.dmg` 4.94 MiB 与 `SHA256SUMS.txt`）。
 - 工作流优化（未提交）：已按要求更新 `.github/workflows/ci.yml`（增加 `README.md` / `docs/**` / `screenshots/**` / `**/*.md` 的 `paths-ignore`，普通推送不触发 `tauri build`，仅 `build-*` 标签或手动 `workflow_dispatch` 触发打包）与 `.github/workflows/release.yml`（收紧为 `v[0-9]+.[0-9]+.[0-9]+*` 标签触发）。
 - 下一入口：补充 App 截图并更新 `README.md`，或先提交工作流配置与本次发布记录；实机验证三平台安装包（Windows 11 x64 与 macOS arm64 仍标为**未验证**）。
+
+## README 界面预览（2026-12-27）
+
+- `README.md` 的「界面预览」引用 `docs/screenshots/` 下的 4 张 PNG。截图来自 macOS Intel 的 Tauri WebView，使用本机模拟 OpenSubsonic 服务、虚构曲库与静音 FLAC 流。
+- 后续换图时使用独立的应用数据目录，保持 1280 × 800 窗口和 2 倍截图比例。临时服务和截图脚本未加入应用。Windows 11 x64 与 macOS arm64 的界面仍待实机验证。

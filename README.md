@@ -4,6 +4,16 @@ Sonavi（听屿）是一款轻量、简洁、跨平台的 Navidrome、Subsonic �
 
 基于 **Tauri v2 + Rust 原生音频引擎 + Vue 3** 构建，正式支持 **Windows 11 x64**、**macOS 13+ Intel x64** 与 **macOS 13+ Apple Silicon arm64**。
 
+## 界面预览
+
+Sonavi v0.2.0-rc.1 在 macOS Intel 上的实机截图，使用本地测试数据。点击图片查看原图。
+
+[![浅色主题下的专辑库，展示十张专辑封面和底部播放栏](docs/screenshots/albums-light.png)](docs/screenshots/albums-light.png)
+
+| 专辑详情 · 深色 | 播放队列 · 浅色 | 同步歌词 · 深色 |
+| :---: | :---: | :---: |
+| [![《潮汐来信》的专辑详情和当前播放曲目](docs/screenshots/album-dark.png)](docs/screenshots/album-dark.png) | [![音乐列表和右侧展开的播放队列](docs/screenshots/queue-light.png)](docs/screenshots/queue-light.png) | [![《把黄昏寄给你》的同步歌词，当前行以琥珀色高亮](docs/screenshots/lyrics-dark.png)](docs/screenshots/lyrics-dark.png) |
+
 ## English overview
 
 Sonavi is a lightweight, native-feeling cross-platform desktop music client for **Navidrome, Subsonic, and OpenSubsonic** servers. One **Tauri v2 (Rust backend & native audio engine) + Vue 3 + TypeScript** codebase targets **Windows 11 x64, macOS 13+ Intel x64, and macOS 13+ Apple Silicon arm64**. MIT licensed.
