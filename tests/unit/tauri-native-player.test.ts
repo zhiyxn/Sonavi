@@ -57,6 +57,7 @@ describe('usePlayerStore with Tauri nativePlayer backend', () => {
       currentEntryId: 'qe-1',
       playbackOrder: 'sequential',
       repeatMode: 'all',
+      canGoNext: true,
       playbackHistory: ['qe-1'],
       scrobbleError: ''
     }
@@ -103,6 +104,19 @@ describe('usePlayerStore with Tauri nativePlayer backend', () => {
     expect(store.volume).toBe(0.75)
     expect(store.track?.id).toBe('t1')
     expect(store.repeatMode).toBe('all')
+
+    listenerHolder.fn?.({
+      ...hydratedSnapshot,
+      playbackOrder: 'shuffle',
+      queue: [
+        ...hydratedSnapshot.queue,
+        { ...hydratedSnapshot.queue[0]!, queueEntryId: 'qe-2', trackId: 't2', track: makeTrack('t2') }
+      ]
+    })
+    expect(store.canGoNext).toBe(true)
+    listenerHolder.fn?.({ ...hydratedSnapshot, generationId: 2, state: 'idle', canGoNext: false })
+    expect(store.state).toBe('playing')
+    expect(store.canGoNext).toBe(true)
 
     store.toggle()
     await store.seek(90)

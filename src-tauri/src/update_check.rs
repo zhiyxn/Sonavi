@@ -97,6 +97,42 @@ struct GithubRelease {
     assets: Vec<GithubAsset>,
 }
 
+async fn fetch_releases(
+    request: reqwest::RequestBuilder,
+    deadline: Duration,
+) -> Result<Vec<u8>, String> {
+    use futures_util::StreamExt;
+    tokio::time::timeout(deadline, async {
+        let response = request.send().await.map_err(|_| "更新服务暂时不可用。")?;
+        let json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"));
+        if !response.status().is_success() || !json {
+            return Err("更新服务暂时不可用。".to_string());
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err("更新响应超过大小限制。".to_string());
+        }
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| "读取更新响应失败。")?;
+            if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
+                return Err("更新响应超过大小限制。".to_string());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| "更新检查超时。".to_string())?
+}
+
 pub struct UpdateCheckService {
     network_policy: Arc<NetworkPolicyService>,
     last_download_url: Mutex<Option<String>>,
@@ -119,37 +155,11 @@ impl UpdateCheckService {
         let current = parse_version(current_version)
             .ok_or_else(|| "当前应用版本格式不受支持。".to_string())?;
         let client = self.network_policy.http_client();
-        let response = tokio::time::timeout(
-            Duration::from_secs(10),
-            client
-                .get(RELEASES_API_URL)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .send(),
-        )
-        .await
-        .map_err(|_| "更新检查超时。".to_string())?
-        .map_err(|_| "更新服务暂时不可用。".to_string())?;
-
-        if !response.status().is_success() {
-            return Err("更新服务暂时不可用。".to_string());
-        }
-        let ct = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if !ct.contains("application/json") {
-            return Err("更新服务暂时不可用。".to_string());
-        }
-
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| "读取更新响应失败。".to_string())?;
-        if bytes.len() > MAX_RESPONSE_BYTES {
-            return Err("更新响应超过大小限制。".to_string());
-        }
+        let request = client
+            .get(RELEASES_API_URL)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        let bytes = fetch_releases(request, Duration::from_secs(10)).await?;
         let releases: Vec<GithubRelease> =
             serde_json::from_slice(&bytes).map_err(|_| "更新响应格式无效。".to_string())?;
 
@@ -208,6 +218,43 @@ impl UpdateCheckService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bounds_chunked_and_stalled_release_bodies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for oversized in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let request = client.get(format!("http://{}/", listener.local_addr().unwrap()));
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 1024]).await.unwrap();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\n").await.unwrap();
+                if oversized {
+                    socket.write_all(b"100000\r\n").await.unwrap();
+                    let _ = socket.write_all(&vec![b' '; MAX_RESPONSE_BYTES]).await;
+                    let _ = socket.write_all(b"\r\n").await;
+                }
+                std::future::pending::<()>().await;
+            });
+            let timeout = if oversized {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(300)
+            };
+            let error = fetch_releases(request, timeout).await.unwrap_err();
+            server.abort();
+            assert_eq!(
+                error,
+                if oversized {
+                    "更新响应超过大小限制。"
+                } else {
+                    "更新检查超时。"
+                }
+            );
+        }
+    }
 
     #[test]
     fn compares_rc_and_stable_versions() {

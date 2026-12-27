@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -25,7 +25,7 @@ const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(30);
 enum StreamMsg {
     Chunk(Vec<u8>),
     Eof,
-    Error(String),
+    Error,
 }
 
 struct ActiveHttpStream {
@@ -67,6 +67,9 @@ pub struct BoundedRangeStream {
     lru_order: VecDeque<u64>,
     active: Option<ActiveHttpStream>,
     buffering_flag: Arc<AtomicBool>,
+    // Symphonia's probe and some format readers can mask the original I/O
+    // error as an unknown format or EOF. Keep just the terminal error kind.
+    pub(super) read_failure: Arc<OnceLock<io::ErrorKind>>,
 }
 
 impl BoundedRangeStream {
@@ -104,6 +107,7 @@ impl BoundedRangeStream {
             lru_chunks: HashMap::new(),
             lru_order: VecDeque::new(),
             active: None,
+            read_failure: Arc::default(),
             buffering_flag,
         };
 
@@ -120,7 +124,10 @@ impl BoundedRangeStream {
             old.close();
         }
         if self.parent_cancel.is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "stream cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stream cancelled",
+            ));
         }
 
         let child_cancel = self.parent_cancel.child_token();
@@ -147,6 +154,7 @@ impl BoundedRangeStream {
                     match res {
                         Ok(Ok(r)) => r,
                         Ok(Err(err)) => {
+                            let err = err.without_url();
                             let lower = err.to_string().to_ascii_lowercase();
                             let cat = if err.is_timeout() {
                                 "timeout"
@@ -155,7 +163,7 @@ impl BoundedRangeStream {
                             } else {
                                 "network"
                             };
-                            return Err((cat, err.to_string(), None, None, None));
+                            return Err((cat, "音频服务器连接失败。".to_string(), None, None, None));
                         }
                         Err(_) => {
                             return Err(("timeout", "音频流响应超时。".to_string(), None, None, None));
@@ -274,6 +282,8 @@ impl BoundedRangeStream {
                     });
                     let kind = if cat == "cancelled" {
                         io::ErrorKind::Interrupted
+                    } else if cat == "timeout" {
+                        io::ErrorKind::TimedOut
                     } else {
                         io::ErrorKind::Other
                     };
@@ -348,12 +358,12 @@ impl BoundedRangeStream {
                                 }
                             }
                             Some(Err(err)) => {
-                                let msg = err.to_string();
-                                record_pump("broken-stream", Some("StreamError"), Some(msg.clone()), total_bytes);
+                                let msg = err.without_url().to_string();
+                                record_pump("broken-stream", Some("StreamError"), Some(msg), total_bytes);
                                 tokio::select! {
                                     biased;
                                     _ = pump_cancel.cancelled() => {}
-                                    _ = tx.send(StreamMsg::Error(msg)) => {}
+                                    _ = tx.send(StreamMsg::Error) => {}
                                 }
                                 return;
                             }
@@ -481,14 +491,18 @@ impl BoundedRangeStream {
                     active.eof = true;
                     return Ok(0);
                 }
-                Ok(Some(StreamMsg::Error(msg))) => {
+                // Only an explicit Eof is a normal end. A failed or lost producer
+                // must reach the decoder's stream recovery path, not Ended.
+                Ok(Some(StreamMsg::Error)) | Ok(None) => {
                     self.buffering_flag.store(false, Ordering::SeqCst);
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, msg));
-                }
-                Ok(None) => {
-                    self.buffering_flag.store(false, Ordering::SeqCst);
-                    active.eof = true;
-                    return Ok(0);
+                    if self.parent_cancel.is_cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                    }
+                    let _ = self.read_failure.set(io::ErrorKind::ConnectionAborted);
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "音频传输中断。",
+                    ));
                 }
                 Err(true) => {
                     self.buffering_flag.store(false, Ordering::SeqCst);
@@ -500,10 +514,8 @@ impl BoundedRangeStream {
                     }
                     if wait_started.elapsed() >= CHUNK_READ_TIMEOUT {
                         self.buffering_flag.store(false, Ordering::SeqCst);
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "音频流缓冲超时。",
-                        ));
+                        let _ = self.read_failure.set(io::ErrorKind::TimedOut);
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "音频流缓冲超时。"));
                     }
                 }
             }
@@ -669,5 +681,71 @@ mod tests {
             Some(4096)
         );
         assert_eq!(parse_total_from_content_range("bytes 0-1023/*"), None);
+    }
+
+    #[test]
+    fn truncated_http_body_is_not_a_natural_end() {
+        use std::io::Write;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/stream", server.local_addr().unwrap())).unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", CHUNK_SIZE * 2).unwrap();
+            socket.write_all(&vec![0; CHUNK_SIZE]).unwrap();
+        });
+        let mut stream = BoundedRangeStream::open(
+            Client::builder().no_proxy().build().unwrap(),
+            url,
+            rt.handle().clone(),
+            CancellationToken::new(),
+            Arc::new(NetworkDiagnosticRecorder::new()),
+            ProxyMode::Direct,
+            false,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        stream.read_exact(&mut vec![0; CHUNK_SIZE]).unwrap();
+        let error = stream.read(&mut [0; 8]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn transport_error_is_not_a_natural_end() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(StreamMsg::Error).ok().unwrap();
+        let mut stream = BoundedRangeStream {
+            client: Client::new(),
+            url: Url::parse("https://example.invalid").unwrap(),
+            rt: rt.handle().clone(),
+            parent_cancel: CancellationToken::new(),
+            diagnostics: Arc::new(NetworkDiagnosticRecorder::new()),
+            proxy_mode: ProxyMode::Direct,
+            stage: String::new(),
+            is_transcode: false,
+            accept_ranges: true,
+            content_length: Some(131072),
+            content_type: None,
+            pos: 0,
+            header_chunks: HashMap::new(),
+            lru_chunks: HashMap::new(),
+            lru_order: VecDeque::new(),
+            buffering_flag: Arc::new(AtomicBool::new(false)),
+            read_failure: Arc::default(),
+            active: Some(ActiveHttpStream {
+                rx: Mutex::new(rx),
+                cancel: CancellationToken::new(),
+                stream_pos: 0,
+                pending: Vec::new(),
+                pending_offset: 0,
+                eof: false,
+            }),
+        };
+        let err = stream.read(&mut [0u8; 32]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
     }
 }

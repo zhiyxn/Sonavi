@@ -13,7 +13,7 @@ use crate::audio::{AudioEngineState, PlaybackScope, PlayerSnapshot, QueueEntry};
 use crate::connection::ConnectionService;
 use crate::desktop_state::DesktopStateService;
 use crate::diagnostics::{DiagnosticRecordInput, NetworkDiagnosticRecorder};
-use crate::media_handles::MediaHandleRegistry;
+use crate::media_handles::{MediaHandle, MediaHandleRegistry};
 use crate::models::{
     DesktopPlaybackStatus, PausedQueueTrack, PlaybackSeekMode, PlaybackStreamMode,
     SavePausedQueueRequest, TrackSummary,
@@ -29,10 +29,12 @@ struct ScrobbleTracker {
     active_entry_id: Option<String>,
     previous_state: Option<AudioEngineState>,
     previous_time: f64,
+    last_observed: Option<Instant>,
     listened_seconds: f64,
     played_at_ms: u64,
     now_playing_sent: bool,
     submission_sent: bool,
+    seeked: bool,
 }
 
 #[derive(Default)]
@@ -167,6 +169,7 @@ impl NativeAudioEngine {
             playback_order: g.playback_order.clone(),
             repeat_mode: g.repeat_mode.clone(),
             playback_history: g.playback_history.clone(),
+            can_go_next: Self::get_next_entry_id(g).is_some(),
             scrobble_error: g.scrobble_error.clone(),
         }
     }
@@ -202,7 +205,7 @@ impl NativeAudioEngine {
                 track: e.track.track,
                 disc: e.track.disc,
                 content_type: e.track.content_type.clone(),
-                cover_art_id: None,
+                cover_art_id: e.cover_art_id.clone(),
                 starred: e.track.starred,
             })
             .collect();
@@ -225,6 +228,38 @@ impl NativeAudioEngine {
         }
     }
 
+    fn queue_entry(&self, track: TrackSummary, scope: &PlaybackScope) -> QueueEntry {
+        let cover_art_id = track
+            .cover_url
+            .as_deref()
+            .and_then(|url| self.media_handles.resolve(url))
+            .and_then(|handle| match handle {
+                MediaHandle::Cover {
+                    session_id,
+                    resource_id,
+                } if session_id == scope.session_id => Some(resource_id),
+                _ => None,
+            });
+        QueueEntry {
+            queue_entry_id: Uuid::new_v4().to_string(),
+            track_id: track.id.clone(),
+            scope: scope.clone(),
+            track,
+            cover_art_id,
+        }
+    }
+
+    fn shuffled_ids(entries: &[QueueEntry], first: Option<&str>) -> Vec<String> {
+        let mut ids: Vec<_> = entries.iter().map(|e| e.queue_entry_id.clone()).collect();
+        if let Some(idx) = ids.iter().position(|id| Some(id.as_str()) == first) {
+            ids.swap(0, idx);
+            ids[1..].shuffle(&mut rand::thread_rng());
+        } else {
+            ids.shuffle(&mut rand::thread_rng());
+        }
+        ids
+    }
+
     fn ordered_entry_ids(g: &EngineInner) -> Vec<String> {
         if g.playback_order == "shuffle" {
             let valid: HashSet<&str> = g.queue.iter().map(|e| e.queue_entry_id.as_str()).collect();
@@ -239,22 +274,28 @@ impl NativeAudioEngine {
     }
 
     fn get_next_entry_id(g: &EngineInner) -> Option<String> {
-        let order = Self::ordered_entry_ids(g);
-        if order.is_empty() {
-            return None;
-        }
-        let Some(ref cur) = g.current_entry_id else {
-            return order.first().cloned();
-        };
-        if let Some(pos) = order.iter().position(|id| id == cur) {
-            if pos + 1 < order.len() {
-                return Some(order[pos + 1].clone());
+        // This also runs for every progress snapshot. The queue mutation paths
+        // keep shuffle_order in sync, so no copy of the entire order is needed.
+        let shuffle = g.playback_order == "shuffle";
+        let id_at = |idx: usize| {
+            if shuffle {
+                g.shuffle_order.get(idx)
+            } else {
+                g.queue.get(idx).map(|e| &e.queue_entry_id)
             }
-        }
-        if g.repeat_mode == "all" {
-            order.first().cloned()
+        };
+        let Some(cur) = g.current_entry_id.as_ref() else {
+            return id_at(0).cloned();
+        };
+        let pos = if shuffle {
+            g.shuffle_order.iter().position(|id| id == cur)
         } else {
-            None
+            g.queue.iter().position(|e| &e.queue_entry_id == cur)
+        };
+        match pos.and_then(|i| id_at(i + 1)) {
+            Some(next) => Some(next.clone()),
+            None if g.repeat_mode == "all" => id_at(0).cloned(),
+            None => None,
         }
     }
 
@@ -265,45 +306,33 @@ impl NativeAudioEngine {
         scope: PlaybackScope,
         autoplay: bool,
     ) {
+        if tracks.is_empty() {
+            self.clear_queue();
+            return;
+        }
         let target_entry = {
             let mut g = self.inner.lock();
-            Self::stop_active_locked(&mut g, &self.diagnostics, self.network_policy.get_proxy_mode());
+            Self::stop_active_locked(
+                &mut g,
+                &self.diagnostics,
+                self.network_policy.get_proxy_mode(),
+            );
             g.auto_recovery_attempted.clear();
             g.queue = tracks
                 .into_iter()
-                .map(|track| QueueEntry {
-                    queue_entry_id: Uuid::new_v4().to_string(),
-                    track_id: track.id.clone(),
-                    scope: scope.clone(),
-                    track,
-                })
+                .map(|track| self.queue_entry(track, &scope))
                 .collect();
-            if g.playback_order == "shuffle" {
-                let mut ids: Vec<String> = g.queue.iter().map(|e| e.queue_entry_id.clone()).collect();
-                ids.shuffle(&mut rand::thread_rng());
-                g.shuffle_order = ids;
+            let entry = g.queue[start_index.min(g.queue.len() - 1)].clone();
+            g.shuffle_order = if g.playback_order == "shuffle" {
+                Self::shuffled_ids(&g.queue, Some(&entry.queue_entry_id))
             } else {
-                g.shuffle_order.clear();
-            }
+                Vec::new()
+            };
             g.playback_history.clear();
-            if g.queue.is_empty() {
-                g.current_entry_id = None;
-                g.state = AudioEngineState::Idle;
-                g.current_time = 0.0;
-                g.duration = 0.0;
-                g.error_message.clear();
-                let snap = Self::build_snapshot(&g);
-                drop(g);
-                self.emit_snapshot(&snap);
-                return;
-            }
-            let safe_idx = start_index.min(g.queue.len() - 1);
-            let entry = g.queue[safe_idx].clone();
-            self.persist_queue_snapshot(&g);
             entry
         };
 
-        self.load_entry(&target_entry, autoplay, true, None, None, false);
+        self.load_entry(&target_entry, autoplay, true, 0.0, None);
     }
 
     pub fn restore_queue(
@@ -337,22 +366,18 @@ impl NativeAudioEngine {
             let mut g = self.inner.lock();
             let additions: Vec<QueueEntry> = tracks
                 .into_iter()
-                .map(|track| QueueEntry {
-                    queue_entry_id: Uuid::new_v4().to_string(),
-                    track_id: track.id.clone(),
-                    scope: scope.clone(),
-                    track,
-                })
+                .map(|track| self.queue_entry(track, &scope))
                 .collect();
-            let mut add_ids: Vec<String> =
-                additions.iter().map(|e| e.queue_entry_id.clone()).collect();
             let was_empty = g.current_entry_id.is_none();
             let first = additions.first().cloned();
-            g.queue.extend(additions);
             if g.playback_order == "shuffle" {
-                add_ids.shuffle(&mut rand::thread_rng());
-                g.shuffle_order.extend(add_ids);
+                let head = first
+                    .as_ref()
+                    .filter(|_| was_empty)
+                    .map(|e| e.queue_entry_id.as_str());
+                g.shuffle_order.extend(Self::shuffled_ids(&additions, head));
             }
+            g.queue.extend(additions);
             self.persist_queue_snapshot(&g);
             let snap = Self::build_snapshot(&g);
             drop(g);
@@ -365,7 +390,7 @@ impl NativeAudioEngine {
         };
 
         if let Some(entry) = load_first {
-            self.load_entry(&entry, false, true, None, None, false);
+            self.load_entry(&entry, false, true, 0.0, None);
         }
     }
 
@@ -378,7 +403,7 @@ impl NativeAudioEngine {
                 .cloned()
         };
         if let Some(entry) = entry {
-            self.load_entry(&entry, true, true, None, None, false);
+            self.load_entry(&entry, true, true, 0.0, None);
         }
     }
 
@@ -389,7 +414,7 @@ impl NativeAudioEngine {
             id.and_then(|nid| g.queue.iter().find(|e| e.queue_entry_id == nid).cloned())
         };
         if let Some(entry) = next_entry {
-            self.load_entry(&entry, true, true, None, None, false);
+            self.load_entry(&entry, true, true, 0.0, None);
         }
     }
 
@@ -404,7 +429,11 @@ impl NativeAudioEngine {
                     g.playback_history.pop();
                 }
                 if let Some(prev_id) = g.playback_history.last().cloned() {
-                    if let Some(entry) = g.queue.iter().find(|e| e.queue_entry_id == prev_id).cloned()
+                    if let Some(entry) = g
+                        .queue
+                        .iter()
+                        .find(|e| e.queue_entry_id == prev_id)
+                        .cloned()
                     {
                         (Some(entry), false, false)
                     } else {
@@ -436,7 +465,7 @@ impl NativeAudioEngine {
         };
 
         if let Some(entry) = target {
-            self.load_entry(&entry, true, record_history, None, None, false);
+            self.load_entry(&entry, true, record_history, 0.0, None);
         } else if restart_only {
             self.restart_current();
         }
@@ -445,6 +474,10 @@ impl NativeAudioEngine {
     pub fn remove_queue_entry(self: &Arc<Self>, queue_entry_id: &str) {
         let next_action = {
             let mut g = self.inner.lock();
+            if g.queue.len() == 1 && g.queue[0].queue_entry_id == queue_entry_id {
+                self.reset_queue_locked(g, None);
+                return;
+            }
             let removing_current = g.current_entry_id.as_deref() == Some(queue_entry_id);
             let was_active = g.state.is_active();
             let order = Self::ordered_entry_ids(&g);
@@ -476,7 +509,7 @@ impl NativeAudioEngine {
 
         match next_action {
             (Some(entry), was_active) => {
-                self.load_entry(&entry, was_active, true, None, None, false);
+                self.load_entry(&entry, was_active, true, 0.0, None);
             }
             (None, _) => self.clear_queue(),
         }
@@ -507,7 +540,31 @@ impl NativeAudioEngine {
     }
 
     pub fn clear_queue(&self) {
-        let mut g = self.inner.lock();
+        self.reset_queue_locked(self.inner.lock(), None);
+    }
+
+    fn reset_queue_locked(
+        &self,
+        mut g: parking_lot::MutexGuard<'_, EngineInner>,
+        invalidated_session: Option<&str>,
+    ) {
+        if let Some(sid) = invalidated_session {
+            if !g.queue.iter().any(|entry| entry.scope.session_id == sid) {
+                return;
+            }
+        } else if let Some(session) = self.connection.get_current_session() {
+            if self
+                .desktop_state
+                .clear_queue_for(&session.account_hash())
+                .is_err()
+            {
+                g.error_message = "无法清除保存的队列，请重试。".into();
+                let snap = Self::build_snapshot(&g);
+                drop(g);
+                self.emit_snapshot(&snap);
+                return;
+            }
+        }
         Self::stop_active_locked(
             &mut g,
             &self.diagnostics,
@@ -530,36 +587,80 @@ impl NativeAudioEngine {
     }
 
     pub fn toggle(self: &Arc<Self>) {
-        let action = {
+        let (entry, start_at, generation) = {
             let g = self.inner.lock();
-            let Some(ref cur_id) = g.current_entry_id else {
+            let Some(cur_id) = &g.current_entry_id else {
                 return;
             };
-            if g.state.is_active() {
-                if let Some(ref ctrl) = g.active_control {
-                    ctrl.paused.store(true, Ordering::SeqCst);
+            if let Some(ctrl) = &g.active_control {
+                if g.state.is_active() || g.state == AudioEngineState::Paused {
+                    ctrl.paused.store(g.state.is_active(), Ordering::SeqCst);
+                    return;
                 }
-                None
-            } else if let Some(ref ctrl) = g.active_control {
-                if g.state == AudioEngineState::Paused {
-                    ctrl.paused.store(false, Ordering::SeqCst);
-                    None
-                } else {
-                    g.queue
-                        .iter()
-                        .find(|e| e.queue_entry_id == *cur_id)
-                        .cloned()
-                }
-            } else {
-                g.queue
-                    .iter()
-                    .find(|e| e.queue_entry_id == *cur_id)
-                    .cloned()
             }
+            let Some(entry) = g.queue.iter().find(|e| e.queue_entry_id == *cur_id) else {
+                return;
+            };
+            let start_at = if g.state == AudioEngineState::Paused {
+                g.current_time
+            } else {
+                0.0
+            };
+            (entry.clone(), start_at, g.generation_id)
         };
-        if let Some(entry) = action {
-            self.load_entry(&entry, true, false, None, None, false);
+        self.load_entry(&entry, true, false, start_at, Some(generation));
+    }
+
+    /// Discard the old network stream (also cancels pending retries), but retain
+    /// the paused position and queue even when there is no WebView to rehydrate.
+    pub fn suspend_for_system(&self) {
+        let mut g = self.inner.lock();
+        Self::stop_active_locked(
+            &mut g,
+            &self.diagnostics,
+            self.network_policy.get_proxy_mode(),
+        );
+        if g.state.is_active() {
+            g.state = AudioEngineState::Paused;
         }
+        let snap = Self::build_snapshot(&g);
+        drop(g);
+        self.emit_snapshot(&snap);
+    }
+
+    pub fn renew_session_handles(&self, session_id: &str) {
+        let mut g = self.inner.lock();
+        let bitrate = self.network_policy.get_settings().playback.max_bit_rate;
+        self.media_handles.revoke_session(session_id);
+        for entry in g
+            .queue
+            .iter_mut()
+            .filter(|entry| entry.scope.session_id == session_id)
+        {
+            let audio_url = |transcode: bool| {
+                self.media_handles.create(MediaHandle::Audio {
+                    session_id: session_id.into(),
+                    resource_id: entry.track_id.clone(),
+                    stream_mode: Some(if transcode { "transcode" } else { "original" }.into()),
+                    max_bit_rate: transcode.then_some(bitrate),
+                    time_offset: None,
+                })
+            };
+            entry.track.stream_url =
+                audio_url(entry.track.playback.stream_mode == PlaybackStreamMode::Transcode);
+            if entry.track.fallback_stream_url.is_some() {
+                entry.track.fallback_stream_url = Some(audio_url(true));
+            }
+            entry.track.cover_url = entry.cover_art_id.as_ref().map(|id| {
+                self.media_handles.create(MediaHandle::Cover {
+                    session_id: session_id.into(),
+                    resource_id: id.clone(),
+                })
+            });
+        }
+        let snap = Self::build_snapshot(&g);
+        drop(g);
+        self.emit_snapshot(&snap);
     }
 
     pub fn pause(&self) {
@@ -586,45 +687,39 @@ impl NativeAudioEngine {
         if !seconds.is_finite() {
             return;
         }
-        let transcode_reload = {
+        let (entry, target, active, generation) = {
             let mut g = self.inner.lock();
-            let Some(ref cur_id) = g.current_entry_id else {
+            let Some(entry) = g
+                .queue
+                .iter()
+                .find(|e| Some(&e.queue_entry_id) == g.current_entry_id.as_ref())
+                .cloned()
+            else {
                 return;
             };
-            let Some(entry) = g.queue.iter().find(|e| e.queue_entry_id == *cur_id).cloned() else {
+            if entry.track.playback.seek_mode == PlaybackSeekMode::Unavailable {
                 return;
-            };
-            let clamped = seconds.clamp(0.0, g.duration.max(entry.track.duration));
-            match entry.track.playback.seek_mode {
-                PlaybackSeekMode::Unavailable => return,
-                PlaybackSeekMode::Native => {
-                    if let Some(ref ctrl) = g.active_control {
-                        ctrl.request_seek(clamped);
-                        g.current_time = clamped;
-                        let snap = Self::build_snapshot(&g);
-                        drop(g);
-                        self.emit_snapshot(&snap);
-                        return;
-                    }
-                    Some((entry, clamped, g.state.is_active(), false))
-                }
-                PlaybackSeekMode::TranscodeOffset => {
-                    Some((entry, clamped.floor(), g.state.is_active(), true))
+            }
+            let target = seconds.clamp(0.0, g.duration.max(entry.track.duration));
+            g.scrobble.seeked = true;
+            g.scrobble.previous_state = None;
+            if entry.track.playback.seek_mode == PlaybackSeekMode::Native {
+                if let Some(ctrl) = &g.active_control {
+                    ctrl.request_seek(target);
+                    g.current_time = target;
+                    let snap = Self::build_snapshot(&g);
+                    drop(g);
+                    self.emit_snapshot(&snap);
+                    return;
                 }
             }
+            (entry, target, g.state.is_active(), g.generation_id)
         };
-
-        if let Some((entry, offset, was_active, is_transcode_offset)) = transcode_reload {
-            if is_transcode_offset {
-                self.load_entry(&entry, was_active, false, Some(offset as u32), None, true);
-            } else {
-                self.load_entry(&entry, was_active, false, None, Some(offset), false);
-            }
-        }
+        self.load_entry(&entry, active, false, target, Some(generation));
     }
 
     pub fn retry(self: &Arc<Self>) {
-        self.recover_current_entry();
+        self.recover_current_entry(None);
     }
 
     pub fn set_volume(&self, volume: f64) {
@@ -646,9 +741,7 @@ impl NativeAudioEngine {
         let mut g = self.inner.lock();
         if g.playback_order == "sequential" {
             g.playback_order = "shuffle".to_string();
-            let mut ids: Vec<String> = g.queue.iter().map(|e| e.queue_entry_id.clone()).collect();
-            ids.shuffle(&mut rand::thread_rng());
-            g.shuffle_order = ids;
+            g.shuffle_order = Self::shuffled_ids(&g.queue, g.current_entry_id.as_deref());
         } else {
             g.playback_order = "sequential".to_string();
             g.shuffle_order.clear();
@@ -716,30 +809,16 @@ impl NativeAudioEngine {
             g.queue[cidx].track.stream_url = fresh_cur.stream_url.clone();
             g.queue[cidx].track.fallback_stream_url = fresh_cur.fallback_stream_url.clone();
             g.queue[cidx].track.playback = fresh_cur.playback.clone();
-            Some((g.queue[cidx].clone(), resume_at, should_resume))
+            Some((
+                g.queue[cidx].clone(),
+                resume_at,
+                should_resume,
+                g.generation_id,
+            ))
         };
 
-        if let Some((entry, resume_at, should_resume)) = reload_current {
-            if entry.track.playback.seek_mode == PlaybackSeekMode::TranscodeOffset && resume_at > 0.0
-            {
-                self.load_entry(
-                    &entry,
-                    should_resume,
-                    false,
-                    Some(resume_at as u32),
-                    None,
-                    true,
-                );
-            } else {
-                self.load_entry(
-                    &entry,
-                    should_resume,
-                    false,
-                    None,
-                    (resume_at > 0.0).then_some(resume_at),
-                    false,
-                );
-            }
+        if let Some((entry, resume_at, should_resume, generation)) = reload_current {
+            self.load_entry(&entry, should_resume, false, resume_at, Some(generation));
         }
         true
     }
@@ -756,104 +835,103 @@ impl NativeAudioEngine {
                 self.seek(0.0);
             } else {
                 let active = self.inner.lock().state.is_active();
-                self.load_entry(&e, active, false, None, None, false);
+                self.load_entry(&e, active, false, 0.0, None);
             }
         }
     }
 
-    fn recover_current_entry(self: &Arc<Self>) {
-        let (entry, resume_at) = {
+    fn recover_current_entry(self: &Arc<Self>, expected: Option<u64>) {
+        let (entry, pos, generation) = {
             let g = self.inner.lock();
+            if expected
+                .is_some_and(|gen| gen != g.generation_id || g.state != AudioEngineState::Error)
+            {
+                return;
+            }
             let Some(entry) = g
-                .current_entry_id
-                .as_deref()
-                .and_then(|id| g.queue.iter().find(|e| e.queue_entry_id == id).cloned())
+                .queue
+                .iter()
+                .find(|e| Some(&e.queue_entry_id) == g.current_entry_id.as_ref())
             else {
                 return;
             };
-            let pos = g.current_time.clamp(0.0, entry.track.duration);
-            (entry, pos)
+            (entry.clone(), g.current_time, g.generation_id)
         };
-
-        if entry.track.playback.seek_mode == PlaybackSeekMode::TranscodeOffset && resume_at > 0.0 {
-            self.load_entry(&entry, true, false, Some(resume_at as u32), None, true);
-        } else {
-            self.load_entry(
-                &entry,
-                true,
-                false,
-                None,
-                (resume_at > 0.0).then_some(resume_at),
-                false,
-            );
-        }
+        self.load_entry(&entry, true, false, pos, Some(generation));
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn load_entry(
         self: &Arc<Self>,
         entry: &QueueEntry,
         autoplay: bool,
         record_history: bool,
-        transcode_offset: Option<u32>,
-        native_initial_seek: Option<f64>,
-        force_transcode: bool,
+        start_at: f64,
+        expected_generation: Option<u64>,
     ) {
-        if !autoplay {
-            let mut g = self.inner.lock();
-            Self::stop_active_locked(
-                &mut g,
-                &self.diagnostics,
-                self.network_policy.get_proxy_mode(),
-            );
-            g.generation_id += 1;
-            g.current_entry_id = Some(entry.queue_entry_id.clone());
-            if record_history
-                && g.playback_history.last().map(|s| s.as_str()) != Some(&entry.queue_entry_id)
-            {
-                g.playback_history.push(entry.queue_entry_id.clone());
+        let mut g = self.inner.lock();
+        if expected_generation.is_some_and(|gen| gen != g.generation_id)
+            || !g
+                .queue
+                .iter()
+                .any(|e| e.queue_entry_id == entry.queue_entry_id)
+        {
+            return;
+        }
+        Self::stop_active_locked(
+            &mut g,
+            &self.diagnostics,
+            self.network_policy.get_proxy_mode(),
+        );
+        let gen_id = g.generation_id;
+        g.current_entry_id = Some(entry.queue_entry_id.clone());
+        if record_history && g.playback_history.last() != Some(&entry.queue_entry_id) {
+            g.playback_history.push(entry.queue_entry_id.clone());
+        }
+        let start_at = start_at.clamp(0.0, entry.track.duration.max(0.0));
+        let (native_initial_seek, transcode_offset) = match entry.track.playback.seek_mode {
+            PlaybackSeekMode::Native => ((start_at > 0.0).then_some(start_at), None),
+            PlaybackSeekMode::TranscodeOffset => {
+                (None, (start_at >= 1.0).then_some(start_at as u32))
             }
-            g.timeline_offset = transcode_offset.unwrap_or(0) as f64;
-            g.current_time = native_initial_seek
-                .unwrap_or(g.timeline_offset)
-                .clamp(0.0, entry.track.duration.max(0.0));
-            g.duration = entry.track.duration;
-            g.error_message.clear();
-            g.scrobble_error.clear();
+            PlaybackSeekMode::Unavailable => (None, None),
+        };
+        g.timeline_offset = transcode_offset.unwrap_or_default() as f64;
+        g.current_time = native_initial_seek.unwrap_or(g.timeline_offset);
+        g.duration = entry.track.duration;
+        g.error_message.clear();
+        g.scrobble_error.clear();
+        if g.scrobble.active_entry_id.as_ref() != Some(&entry.queue_entry_id) {
+            g.scrobble = ScrobbleTracker {
+                active_entry_id: Some(entry.queue_entry_id.clone()),
+                ..Default::default()
+            };
+        }
+        g.scrobble.previous_state = None;
+        g.scrobble.seeked |= start_at > 0.0;
+        self.persist_queue_snapshot(&g);
+
+        // A restored or paused entry must not open a stream until resumed.
+        if !autoplay {
             g.state = AudioEngineState::Paused;
-            g.active_control = None;
-            self.persist_queue_snapshot(&g);
             let snap = Self::build_snapshot(&g);
             drop(g);
             self.emit_snapshot(&snap);
             return;
         }
-
-        let rt_handle = match self.rt_handle.clone().or_else(|| Handle::try_current().ok()) {
-            Some(h) => h,
-            None => {
-                let mut g = self.inner.lock();
-                g.state = AudioEngineState::Error;
-                g.error_message = "音频后台运行时未初始化。".to_string();
-                let snap = Self::build_snapshot(&g);
-                drop(g);
-                self.emit_snapshot(&snap);
-                return;
-            }
-        };
-
-        let Some(connected) = self.connection.get_session(&entry.scope.session_id) else {
-            let mut g = self.inner.lock();
+        let rt_handle = self
+            .rt_handle
+            .clone()
+            .or_else(|| Handle::try_current().ok());
+        let connected = self.connection.get_session(&entry.scope.session_id);
+        let (Some(rt_handle), Some(connected)) = (rt_handle, connected) else {
             g.state = AudioEngineState::Error;
-            g.error_message = "连接会话已失效，请重新连接服务器。".to_string();
+            g.error_message = "音频运行时或会话不可用，请重新连接服务器。".into();
             let snap = Self::build_snapshot(&g);
             drop(g);
             self.emit_snapshot(&snap);
             return;
         };
-
-        let use_transcode =
-            force_transcode || entry.track.playback.stream_mode == PlaybackStreamMode::Transcode;
+        let use_transcode = entry.track.playback.stream_mode == PlaybackStreamMode::Transcode;
         let settings = self.network_policy.get_settings();
         let mut params = vec![("id", entry.track_id.clone())];
         if use_transcode {
@@ -874,50 +952,25 @@ impl NativeAudioEngine {
             &connected.credential.password,
             &params,
         ) else {
-            return;
-        };
-
-        let (gen_id, control) = {
-            let mut g = self.inner.lock();
-            Self::stop_active_locked(
-                &mut g,
-                &self.diagnostics,
-                self.network_policy.get_proxy_mode(),
-            );
-            g.generation_id += 1;
-            let gen_id = g.generation_id;
-            g.current_entry_id = Some(entry.queue_entry_id.clone());
-            if record_history
-                && g.playback_history.last().map(|s| s.as_str()) != Some(&entry.queue_entry_id)
-            {
-                g.playback_history.push(entry.queue_entry_id.clone());
-            }
-            g.timeline_offset = transcode_offset.unwrap_or(0) as f64;
-            g.current_time = native_initial_seek
-                .unwrap_or(g.timeline_offset)
-                .clamp(0.0, entry.track.duration.max(0.0));
-            g.duration = entry.track.duration;
-            g.error_message.clear();
-            g.scrobble_error.clear();
-            g.state = if autoplay {
-                AudioEngineState::Loading
-            } else {
-                AudioEngineState::Paused
-            };
-            g.active_fallback_url = if !use_transcode {
-                entry.track.fallback_stream_url.clone()
-            } else {
-                None
-            };
-
-            let ctrl = PlaybackControl::new(!autoplay, g.volume as f32);
-            g.active_control = Some(ctrl.clone());
-            self.persist_queue_snapshot(&g);
+            g.state = AudioEngineState::Error;
+            g.error_message = "无法创建音频请求，请重新连接服务器。".into();
             let snap = Self::build_snapshot(&g);
             drop(g);
             self.emit_snapshot(&snap);
-            (gen_id, ctrl)
+            return;
         };
+
+        g.state = AudioEngineState::Loading;
+        g.active_fallback_url = if !use_transcode {
+            entry.track.fallback_stream_url.clone()
+        } else {
+            None
+        };
+        let control = PlaybackControl::new(false, g.volume as f32);
+        g.active_control = Some(control.clone());
+        let snap = Self::build_snapshot(&g);
+        drop(g);
+        self.emit_snapshot(&snap);
 
         let engine_weak = Arc::downgrade(self);
         let rt_for_cb = rt_handle.clone();
@@ -927,16 +980,9 @@ impl NativeAudioEngine {
             }
         });
 
-        // If autoplay is false (e.g., restored paused queue), don't open HTTP stream until user presses play!
-        if !autoplay {
-            // Clear active_control so next play() spawns the decode stream cleanly
-            let mut g = self.inner.lock();
-            if g.generation_id == gen_id {
-                g.active_control = None;
-            }
+        if control.cancel.is_cancelled() {
             return;
         }
-
         spawn_decode_thread(DecodeJobConfig {
             generation_id: gen_id,
             client: self.network_policy.audio_http_client(),
@@ -953,7 +999,7 @@ impl NativeAudioEngine {
     }
 
     fn handle_decode_event(self: &Arc<Self>, event: DecodeEvent, rt: &Handle) {
-        let mut trigger_natural_ended = false;
+        let mut next_entry = None;
         let mut trigger_fallback: Option<QueueEntry> = None;
         let mut trigger_auto_recovery = false;
         let mut scrobble_task: Option<(String, String, bool, u64)> = None;
@@ -969,7 +1015,7 @@ impl NativeAudioEngine {
                 | DecodeEvent::Ended { generation_id }
                 | DecodeEvent::Error { generation_id, .. } => *generation_id,
             };
-            if ev_gen != g.generation_id {
+            if ev_gen != g.generation_id || g.current_entry_id.is_none() {
                 return;
             }
 
@@ -1051,7 +1097,13 @@ impl NativeAudioEngine {
                         self.network_policy.get_proxy_mode(),
                     );
                     g.state = AudioEngineState::Ended;
-                    trigger_natural_ended = true;
+                    g.active_control = None;
+                    next_entry = if g.repeat_mode == "one" {
+                        cur_entry.clone()
+                    } else {
+                        Self::get_next_entry_id(&g)
+                            .and_then(|id| g.queue.iter().find(|e| e.queue_entry_id == id).cloned())
+                    };
                 }
                 DecodeEvent::Error {
                     reason,
@@ -1064,9 +1116,34 @@ impl NativeAudioEngine {
                         &self.diagnostics,
                         self.network_policy.get_proxy_mode(),
                     );
-                    if can_fallback && g.active_fallback_url.take().is_some() {
-                        if let Some(entry) = cur_entry.clone() {
-                            trigger_fallback = Some(entry);
+                    g.active_control = None;
+                    if can_fallback && reason == "decode" {
+                        if let (Some(url), Some(current)) =
+                            (g.active_fallback_url.take(), cur_entry.as_ref())
+                        {
+                            if let Some(entry) = g
+                                .queue
+                                .iter_mut()
+                                .find(|e| e.queue_entry_id == current.queue_entry_id)
+                            {
+                                let can_seek = self
+                                    .connection
+                                    .get_session(&entry.scope.session_id)
+                                    .is_some_and(|session| {
+                                        session.supports_extension("transcodeOffset")
+                                    });
+                                entry.track.stream_url = url;
+                                entry.track.fallback_stream_url = None;
+                                entry.track.playback.stream_mode = PlaybackStreamMode::Transcode;
+                                entry.track.playback.seek_mode = if can_seek {
+                                    PlaybackSeekMode::TranscodeOffset
+                                } else {
+                                    PlaybackSeekMode::Unavailable
+                                };
+                                entry.track.playback.reason =
+                                    "原始音频解码失败，已切换至 MP3 兼容转码。".into();
+                                trigger_fallback = Some(entry.clone());
+                            }
                         }
                     }
                     if trigger_fallback.is_none() {
@@ -1076,7 +1153,9 @@ impl NativeAudioEngine {
                             && matches!(reason, "stream" | "buffer-timeout")
                             && cur_entry
                                 .as_ref()
-                                .map(|e| e.track.playback.seek_mode != PlaybackSeekMode::Unavailable)
+                                .map(|e| {
+                                    e.track.playback.seek_mode != PlaybackSeekMode::Unavailable
+                                })
                                 .unwrap_or(false)
                         {
                             if let Some(ref eid) = g.current_entry_id.clone() {
@@ -1097,8 +1176,10 @@ impl NativeAudioEngine {
             Self::build_snapshot(&g)
         };
 
-        if let Some((session_id, track_id, submission, played_at_ms)) = scrobble_task {
-            self.spawn_scrobble(rt, session_id, track_id, submission, played_at_ms);
+        if let (Some((session_id, track_id, submission, played_at_ms)), Some(entry_id)) =
+            (scrobble_task, snapshot_to_emit.current_entry_id.clone())
+        {
+            self.spawn_scrobble(rt, session_id, track_id, submission, played_at_ms, entry_id);
         }
 
         if let Some(entry) = trigger_fallback {
@@ -1121,10 +1202,17 @@ impl NativeAudioEngine {
                 error_detail: None,
                 duration_ms: 0,
             });
-            self.load_entry(&entry, true, false, None, None, true);
+            self.load_entry(
+                &entry,
+                snapshot_to_emit.state.is_active(),
+                false,
+                snapshot_to_emit.current_time,
+                Some(snapshot_to_emit.generation_id),
+            );
             return;
         }
 
+        let generation = snapshot_to_emit.generation_id;
         self.emit_snapshot(&snapshot_to_emit);
 
         if trigger_auto_recovery {
@@ -1149,21 +1237,15 @@ impl NativeAudioEngine {
             });
             let engine_clone = Arc::clone(self);
             rt.spawn(async move {
-                engine_clone.recover_current_entry();
+                engine_clone.recover_current_entry(Some(generation));
             });
             return;
         }
 
-        if trigger_natural_ended {
-            let engine_clone = Arc::clone(self);
+        if let Some(entry) = next_entry {
+            let engine = Arc::clone(self);
             rt.spawn(async move {
-                let repeat_one = engine_clone.inner.lock().repeat_mode == "one";
-                if repeat_one {
-                    engine_clone.restart_current();
-                    engine_clone.play();
-                } else {
-                    engine_clone.next();
-                }
+                engine.load_entry(&entry, true, true, 0.0, Some(generation));
             });
         }
     }
@@ -1175,19 +1257,24 @@ impl NativeAudioEngine {
         if g.scrobble.active_entry_id.as_deref() != Some(entry.queue_entry_id.as_str()) {
             g.scrobble = ScrobbleTracker {
                 active_entry_id: Some(entry.queue_entry_id.clone()),
-                previous_state: Some(g.state),
-                previous_time: g.current_time,
-                listened_seconds: 0.0,
-                played_at_ms: 0,
-                now_playing_sent: false,
-                submission_sent: false,
+                seeked: g.current_time > 0.0,
+                ..Default::default()
             };
         } else if g.scrobble.previous_state == Some(AudioEngineState::Playing) {
             let delta = g.current_time - g.scrobble.previous_time;
             if delta > 0.0 && delta <= MAX_CONTINUOUS_PROGRESS_SECS {
                 g.scrobble.listened_seconds += delta;
+            } else if delta > MAX_CONTINUOUS_PROGRESS_SECS
+                && g.scrobble
+                    .last_observed
+                    .is_some_and(|last| delta > last.elapsed().as_secs_f64() + 1.0)
+            {
+                // A large change without corresponding elapsed time is a jump,
+                // even when a decoder omitted a seek notification.
+                g.scrobble.seeked = true;
             }
         }
+        g.scrobble.last_observed = Some(Instant::now());
 
         let mut action = None;
         if g.state == AudioEngineState::Playing && !g.scrobble.now_playing_sent {
@@ -1212,7 +1299,8 @@ impl NativeAudioEngine {
 
         if g.scrobble.now_playing_sent
             && !g.scrobble.submission_sent
-            && (g.scrobble.listened_seconds >= threshold || g.state == AudioEngineState::Ended)
+            && (g.scrobble.listened_seconds >= threshold
+                || (g.state == AudioEngineState::Ended && !g.scrobble.seeked))
         {
             g.scrobble.submission_sent = true;
             action = Some((
@@ -1235,6 +1323,7 @@ impl NativeAudioEngine {
         track_id: String,
         submission: bool,
         played_at_ms: u64,
+        entry_id: String,
     ) {
         let Some(connected) = self.connection.get_session(&session_id) else {
             return;
@@ -1259,6 +1348,9 @@ impl NativeAudioEngine {
             if let Some(engine) = engine_weak.upgrade() {
                 let snap = {
                     let mut g = engine.inner.lock();
+                    if g.current_entry_id.as_ref() != Some(&entry_id) {
+                        return;
+                    }
                     g.scrobble_error = match res {
                         Ok(()) => String::new(),
                         Err(_) => "播放记录暂时未同步；音乐播放不受影响。".to_string(),
@@ -1275,6 +1367,8 @@ impl NativeAudioEngine {
         diagnostics: &NetworkDiagnosticRecorder,
         proxy_mode: crate::models::ProxyMode,
     ) {
+        g.generation_id += 1;
+        g.active_fallback_url = None;
         if let Some(ctrl) = g.active_control.take() {
             ctrl.cancel.cancel();
         }
@@ -1310,10 +1404,8 @@ impl NativeAudioEngine {
         }
     }
 
-    pub fn invalidate_session(&self, _session_id: &str) {
-        // Keep queue intact only if session differs, otherwise stop cleanly
-        self.clear_queue();
-        let _ = &self.media_handles;
+    pub fn invalidate_session(&self, session_id: &str) {
+        self.reset_queue_locked(self.inner.lock(), Some(session_id));
     }
 }
 
@@ -1346,8 +1438,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn manages_queue_order_duplicates_and_removal() {
+    fn fixture() -> (tempfile::TempDir, Arc<NativeAudioEngine>, PlaybackScope) {
         let dir = tempdir().unwrap();
         let creds = Arc::new(CredentialStore::with_backend(
             dir.path().to_path_buf(),
@@ -1373,6 +1464,137 @@ mod tests {
             account_id: "acc".to_string(),
         };
 
+        (dir, engine, scope)
+    }
+
+    #[tokio::test]
+    async fn shuffle_pins_selected_first_and_visits_all_other_entries() {
+        let (_dir, engine, scope) = fixture();
+        for index in 0..4 {
+            let tracks = (0..4).map(|i| sample_track(&i.to_string())).collect();
+            engine.restore_queue(tracks, index, scope.clone(), "shuffle".into(), "off".into());
+            assert!(engine.snapshot().can_go_next);
+            let mut g = engine.inner.lock();
+            let mut visited = HashSet::from([g.current_entry_id.clone().unwrap()]);
+            while let Some(id) = NativeAudioEngine::get_next_entry_id(&g) {
+                assert!(visited.insert(id.clone()));
+                g.current_entry_id = Some(id);
+            }
+            assert_eq!(visited.len(), 4);
+            drop(g);
+            engine.toggle_playback_order();
+            engine.toggle_playback_order();
+            assert!(engine.snapshot().can_go_next);
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_rejects_old_decode_and_deferred_commands() {
+        let (_dir, engine, scope) = fixture();
+        engine.replace_queue(vec![sample_track("a")], 0, scope, false);
+        let old = engine.snapshot();
+        let generation_id = old.generation_id;
+        engine.clear_queue();
+        engine.handle_decode_event(DecodeEvent::Playing { generation_id }, &Handle::current());
+        engine.load_entry(&old.queue[0], true, true, 0.0, Some(generation_id));
+        engine.recover_current_entry(Some(generation_id));
+        assert!(engine.snapshot().queue.is_empty());
+        assert_eq!(engine.snapshot().state, AudioEngineState::Idle);
+        assert!(engine.snapshot().generation_id > generation_id);
+    }
+
+    #[tokio::test]
+    async fn fallback_updates_mode_and_disables_unsupported_seeks() {
+        let (_dir, engine, scope) = fixture();
+        let mut track = sample_track("a");
+        track.fallback_stream_url = Some("sonavi-media://media/fallback".into());
+        engine.replace_queue(vec![track], 0, scope, false);
+        let generation_id = engine.snapshot().generation_id;
+        let fallback = engine.snapshot().queue[0].track.fallback_stream_url.clone();
+        engine.inner.lock().active_fallback_url = fallback;
+        engine.handle_decode_event(
+            DecodeEvent::Error {
+                generation_id,
+                reason: "decode",
+                message: "test".into(),
+                can_fallback: true,
+            },
+            &Handle::current(),
+        );
+        let snap = engine.snapshot();
+        let track = &snap.queue[0].track;
+        assert_eq!(track.playback.stream_mode, PlaybackStreamMode::Transcode);
+        assert_eq!(track.playback.seek_mode, PlaybackSeekMode::Unavailable);
+        assert!(track.fallback_stream_url.is_none());
+        assert!(track.stream_url.ends_with("fallback"));
+        engine.seek(90.);
+        assert_eq!(engine.snapshot().current_time, 0.);
+    }
+
+    #[tokio::test]
+    async fn sparse_playback_needs_elapsed_time_to_count_as_natural_end() {
+        let (_dir, engine, scope) = fixture();
+        engine.replace_queue(vec![sample_track("a")], 0, scope, false);
+        let entry = engine.snapshot().queue[0].clone();
+        for elapsed in [0, 178] {
+            let mut g = EngineInner::default();
+            g.duration = 180.;
+            g.state = AudioEngineState::Playing;
+            NativeAudioEngine::observe_scrobble(&mut g, &entry);
+            g.current_time = 1.;
+            NativeAudioEngine::observe_scrobble(&mut g, &entry);
+            g.scrobble.last_observed =
+                Some(Instant::now() - std::time::Duration::from_secs(elapsed));
+            g.current_time = 179.;
+            assert!(NativeAudioEngine::observe_scrobble(&mut g, &entry).is_none());
+            g.state = AudioEngineState::Ended;
+            assert_eq!(
+                NativeAudioEngine::observe_scrobble(&mut g, &entry).map(|a| a.2),
+                (elapsed == 178).then_some(true)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn seek_to_end_does_not_submit_but_real_progress_does() {
+        let (_dir, engine, scope) = fixture();
+        engine.replace_queue(vec![sample_track("a")], 0, scope, false);
+        let entry = engine.snapshot().queue[0].clone();
+        {
+            let mut g = engine.inner.lock();
+            g.state = AudioEngineState::Playing;
+            assert!(
+                !NativeAudioEngine::observe_scrobble(&mut g, &entry)
+                    .unwrap()
+                    .2
+            );
+            g.current_time = 1.;
+            NativeAudioEngine::observe_scrobble(&mut g, &entry);
+            g.active_control = Some(PlaybackControl::new(false, 1.));
+        }
+        engine.seek(179.);
+        let mut g = engine.inner.lock();
+        NativeAudioEngine::observe_scrobble(&mut g, &entry);
+        g.state = AudioEngineState::Ended;
+        assert!(NativeAudioEngine::observe_scrobble(&mut g, &entry).is_none());
+        assert_eq!(g.scrobble.listened_seconds, 1.);
+        g.state = AudioEngineState::Playing;
+        for pos in 0..=88 {
+            g.current_time = pos as f64;
+            assert!(NativeAudioEngine::observe_scrobble(&mut g, &entry).is_none());
+        }
+        g.current_time = 89.;
+        assert!(
+            NativeAudioEngine::observe_scrobble(&mut g, &entry)
+                .unwrap()
+                .2
+        );
+        assert!(NativeAudioEngine::observe_scrobble(&mut g, &entry).is_none());
+    }
+
+    #[tokio::test]
+    async fn manages_queue_order_duplicates_and_removal() {
+        let (_dir, engine, scope) = fixture();
         // Allow duplicate track IDs with distinct queueEntryId
         engine.replace_queue(
             vec![sample_track("t1"), sample_track("t2"), sample_track("t1")],
@@ -1401,31 +1623,7 @@ mod tests {
 
     #[tokio::test]
     async fn replace_queue_autoplay_from_non_tokio_thread_transitions_state() {
-        let dir = tempdir().unwrap();
-        let creds = Arc::new(CredentialStore::with_backend(
-            dir.path().to_path_buf(),
-            Box::new(MemorySecretBackend::default()),
-        ));
-        let diag = Arc::new(NetworkDiagnosticRecorder::new());
-        let policy = Arc::new(NetworkPolicyService::new(dir.path().to_path_buf()).unwrap());
-        let conn = Arc::new(ConnectionService::new(creds, policy.clone(), diag.clone()));
-        let handles = Arc::new(MediaHandleRegistry::new());
-        let desktop = Arc::new(DesktopStateService::new(dir.path().to_path_buf()));
-        let engine = NativeAudioEngine::new(
-            conn,
-            handles,
-            policy,
-            diag,
-            desktop,
-            Some(tokio::runtime::Handle::current()),
-        );
-
-        let scope = PlaybackScope {
-            session_id: Uuid::new_v4().to_string(),
-            server_id: "https://example.com".to_string(),
-            account_id: "acc".to_string(),
-        };
-
+        let (_dir, engine, scope) = fixture();
         // Call from a plain OS thread (just like sync Tauri commands & Tray/MediaKey callbacks)
         let engine_clone = engine.clone();
         std::thread::spawn(move || {

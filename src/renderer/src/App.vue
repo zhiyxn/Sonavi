@@ -383,9 +383,9 @@ async function confirmForget(): Promise<void> {
   forgetActionPending.value = true
 
   sessionActionError.value = ''
-  player.stop()
   try {
     if (!(await forgetConnection(current.sessionId))) throw new Error('session rejected')
+    player.stop()
     queryClient.clear()
     connectionDraft.value = null
     session.disconnect()

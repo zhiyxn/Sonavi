@@ -56,8 +56,8 @@ const playlistsQuery = useQuery({
   refetchOnWindowFocus: false
 })
 const playlistQuery = useQuery({
-  queryKey: computed(() => ['playlist', props.sessionId, selectedPlaylistId.value]),
-  queryFn: () => getPlaylist(props.sessionId, selectedPlaylistId.value ?? ''),
+  queryKey: computed(() => ['playlist', props.sessionId, selectedPlaylistId.value] as const),
+  queryFn: ({ queryKey }) => getPlaylist(queryKey[1], queryKey[2] ?? ''),
   enabled: computed(() => selectedPlaylistId.value !== null),
   staleTime: Number.POSITIVE_INFINITY,
   gcTime: Number.POSITIVE_INFINITY,
@@ -100,15 +100,17 @@ watch(selectedPlaylistId, () => {
 })
 
 async function refreshPlaylists(includeDetail = true): Promise<void> {
+  const playlistId = selectedPlaylistId.value
   await queryClient.invalidateQueries({ queryKey: ['playlists', props.sessionId] })
-  if (includeDetail && selectedPlaylistId.value) {
+  if (includeDetail && playlistId) {
     await queryClient.invalidateQueries({
-      queryKey: ['playlist', props.sessionId, selectedPlaylistId.value]
+      queryKey: ['playlist', props.sessionId, playlistId]
     })
   }
 }
 
 async function runMutation(action: () => Promise<unknown>, successMessage: string): Promise<boolean> {
+  if (busy.value) return false
   busy.value = true
   mutationStatus.value = ''
   try {
@@ -178,18 +180,19 @@ async function handleAppendQueue(): Promise<void> {
 }
 
 async function handleRemove(index: number): Promise<void> {
-  if (!selectedPlaylistId.value) return
-  if (
-    await runMutation(
-      () =>
-        updatePlaylist({
-          sessionId: props.sessionId,
-          playlistId: selectedPlaylistId.value!,
-          songIndexesToRemove: [index]
-        }),
-      '歌曲已从歌单移除。'
-    )
-  ) await refreshPlaylists()
+  const playlistId = selectedPlaylistId.value
+  const sessionId = props.sessionId
+  if (!playlistId || busy.value || playlistQuery.isFetching.value || playlistQuery.isError.value) return
+  await runMutation(async () => {
+    await updatePlaylist({ sessionId, playlistId, songIndexesToRemove: [index] })
+    // Positions change on the server. Do not accept another index until this
+    // exact detail is current, even when the user navigates during the write.
+    await queryClient.invalidateQueries({
+      queryKey: ['playlist', sessionId, playlistId],
+      refetchType: 'all'
+    })
+    await queryClient.invalidateQueries({ queryKey: ['playlists', sessionId] })
+  }, '歌曲已从歌单移除。')
 }
 
 function handleDelete(): void {
@@ -482,7 +485,7 @@ function refreshCurrentView(): void {
                   variant="ghost"
                   size="icon-sm"
                   class="track-action-subtle"
-                  :disabled="busy"
+                  :disabled="busy || playlistQuery.isFetching.value"
                   :aria-label="t('从歌单移除 {title}', { title: track.title })"
                   :title="t('移除')"
                   @click="handleRemove(index)"

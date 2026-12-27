@@ -77,10 +77,7 @@ impl DesktopStateService {
         if file.preferences.close_action != "hide" && file.preferences.close_action != "quit" {
             file.preferences.close_action = "hide".to_string();
         }
-        if !matches!(
-            file.preferences.theme.as_str(),
-            "system" | "light" | "dark"
-        ) {
+        if !matches!(file.preferences.theme.as_str(), "system" | "light" | "dark") {
             file.preferences.theme = "system".to_string();
         }
         if file.preferences.language != "zh-CN" && file.preferences.language != "en-US" {
@@ -93,11 +90,23 @@ impl DesktopStateService {
         file
     }
 
+    fn update(&self, change: impl FnOnce(&mut DesktopStateFile)) -> Result<(), String> {
+        let mut guard = self.state.write();
+        let mut next = guard.clone();
+        change(&mut next);
+        self.persist(&next)?;
+        *guard = next;
+        Ok(())
+    }
+
     pub fn get_preferences(&self) -> DesktopPreferences {
         self.state.read().preferences.clone()
     }
 
-    pub fn update_preferences(&self, prefs: DesktopPreferences) -> Result<DesktopPreferences, String> {
+    pub fn update_preferences(
+        &self,
+        prefs: DesktopPreferences,
+    ) -> Result<DesktopPreferences, String> {
         if prefs.close_action != "hide" && prefs.close_action != "quit" {
             return Err("无效的关闭动作偏好。".to_string());
         }
@@ -111,13 +120,8 @@ impl DesktopStateService {
             return Err("无效的音量范围。".to_string());
         }
 
-        let snapshot = {
-            let mut guard = self.state.write();
-            guard.preferences = prefs;
-            guard.clone()
-        };
-        self.persist(&snapshot)?;
-        Ok(snapshot.preferences)
+        self.update(|state| state.preferences = prefs.clone())?;
+        Ok(prefs)
     }
 
     pub fn get_window_state(&self) -> Option<PersistedWindowState> {
@@ -128,12 +132,7 @@ impl DesktopStateService {
         if win.width < 960 || win.width > 16_384 || win.height < 640 || win.height > 16_384 {
             return Ok(());
         }
-        let snapshot = {
-            let mut guard = self.state.write();
-            guard.window = Some(win);
-            guard.clone()
-        };
-        self.persist(&snapshot)
+        self.update(|state| state.window = Some(win))
     }
 
     pub fn save_paused_queue(
@@ -142,7 +141,7 @@ impl DesktopStateService {
         account_hash: &str,
     ) -> Result<(), String> {
         if request.tracks.is_empty() {
-            return self.clear_paused_queue();
+            return self.clear_queue_for(account_hash);
         }
         let clamped_tracks: Vec<PausedQueueTrack> =
             request.tracks.iter().take(1_000).cloned().collect();
@@ -159,18 +158,15 @@ impl DesktopStateService {
             _ => "off".to_string(),
         };
 
-        let snapshot = {
-            let mut guard = self.state.write();
-            guard.paused_queue = Some(StoredPausedQueue {
+        self.update(|state| {
+            state.paused_queue = Some(StoredPausedQueue {
                 account_hash: account_hash.to_string(),
                 tracks: clamped_tracks,
                 current_index,
                 playback_order,
                 repeat_mode,
             });
-            guard.clone()
-        };
-        self.persist(&snapshot)
+        })
     }
 
     pub fn restore_paused_queue(&self, account_hash: &str) -> Option<StoredPausedQueue> {
@@ -182,13 +178,16 @@ impl DesktopStateService {
         Some(stored.clone())
     }
 
-    pub fn clear_paused_queue(&self) -> Result<(), String> {
-        let snapshot = {
-            let mut guard = self.state.write();
-            guard.paused_queue = None;
-            guard.clone()
-        };
-        self.persist(&snapshot)
+    pub fn clear_queue_for(&self, account_hash: &str) -> Result<(), String> {
+        self.update(|state| {
+            if state
+                .paused_queue
+                .as_ref()
+                .is_some_and(|q| q.account_hash == account_hash)
+            {
+                state.paused_queue = None;
+            }
+        })
     }
 
     fn persist(&self, snapshot: &DesktopStateFile) -> Result<(), String> {

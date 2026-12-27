@@ -42,13 +42,13 @@ function replaceTrackPlayback(existing: TrackSummary, fresh: TrackSummary): Trac
   return refreshed
 }
 
-function shuffleIds(ids: string[]): string[] {
-  const shuffled = [...ids]
+function shuffleIds(ids: string[], first?: string): string[] {
+  const shuffled = ids.filter((id) => id !== first)
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
     const target = Math.floor(Math.random() * (index + 1))
     ;[shuffled[index], shuffled[target]] = [shuffled[target]!, shuffled[index]!]
   }
-  return shuffled
+  return first ? [first, ...shuffled] : shuffled
 }
 
 export const usePlayerStore = defineStore('player', () => {
@@ -70,7 +70,10 @@ export const usePlayerStore = defineStore('player', () => {
   const automaticRecoveryAttempted = new Set<string>()
   let automaticRecoveryTimer: ReturnType<typeof setTimeout> | null = null
 
+  const nativeCanGoNext = ref(false)
   function applyNativeSnapshot(snapshot: NativePlayerSnapshot): void {
+    if (snapshot.generationId < generationId.value) return
+    nativeCanGoNext.value = snapshot.canGoNext
     state.value = snapshot.state
     currentTime.value = snapshot.currentTime
     duration.value = snapshot.duration
@@ -102,7 +105,7 @@ export const usePlayerStore = defineStore('player', () => {
   const track = computed(() => currentEntry.value?.track ?? null)
   const isPlaying = computed(() => isActivePlaybackState(state.value))
   const canGoPrevious = computed(() => currentEntry.value !== null)
-  const canGoNext = computed(() => getNextEntryId() !== null)
+  const canGoNext = computed(() => nativePlayer ? nativeCanGoNext.value : getNextEntryId() !== null)
   const canSeek = computed(() => track.value?.playback.seekMode !== 'unavailable')
 
   engine?.subscribe((event) => {
@@ -219,16 +222,16 @@ export const usePlayerStore = defineStore('player', () => {
     automaticRecoveryAttempted.clear()
     engine?.stop()
     queue.value = tracks.map((item) => createQueueEntry(item, scope))
+    const safeIndex = Math.min(Math.max(0, startIndex), queue.value.length - 1)
     shuffleOrder.value =
       playbackOrder.value === 'shuffle'
-        ? shuffleIds(queue.value.map((entry) => entry.queueEntryId))
+        ? shuffleIds(queue.value.map((entry) => entry.queueEntryId), queue.value[safeIndex]?.queueEntryId)
         : []
     playbackHistory.value = []
     if (queue.value.length === 0) {
       currentEntryId.value = null
       return
     }
-    const safeIndex = Math.min(Math.max(0, startIndex), queue.value.length - 1)
     await loadEntry(queue.value[safeIndex]!, autoplay)
   }
 
@@ -323,7 +326,7 @@ export const usePlayerStore = defineStore('player', () => {
     const additions = tracks.map((item) => createQueueEntry(item, scope))
     queue.value.push(...additions)
     if (playbackOrder.value === 'shuffle') {
-      shuffleOrder.value.push(...shuffleIds(additions.map((entry) => entry.queueEntryId)))
+      shuffleOrder.value.push(...shuffleIds(additions.map((entry) => entry.queueEntryId), currentEntry.value ? undefined : additions[0]?.queueEntryId))
     }
     if (!currentEntry.value) void loadEntry(additions[0]!, false)
   }
@@ -549,7 +552,7 @@ export const usePlayerStore = defineStore('player', () => {
     playbackOrder.value = playbackOrder.value === 'sequential' ? 'shuffle' : 'sequential'
     shuffleOrder.value =
       playbackOrder.value === 'shuffle'
-        ? shuffleIds(queue.value.map((entry) => entry.queueEntryId))
+        ? shuffleIds(queue.value.map((entry) => entry.queueEntryId), currentEntryId.value ?? undefined)
         : []
     playbackHistory.value = currentEntryId.value ? [currentEntryId.value] : []
   }
@@ -574,7 +577,9 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function stop(): void {
-    clearQueue()
+    // Native session invalidation already stopped playback. Explicit clearQueue()
+    // is reserved for the user's request to discard the persisted queue.
+    if (!nativePlayer) clearQueue()
   }
 
   return {

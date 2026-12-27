@@ -82,14 +82,12 @@ impl LocalEncryptedSecretBackend {
         }
     }
 
-    fn load_or_create_key(&self) -> Result<[u8; 32], String> {
-        if let Ok(raw) = std::fs::read(&self.key_path) {
-            if raw.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&raw);
-                return Ok(key);
-            }
-            return Err("local credential key file is corrupted".to_string());
+    fn load_or_create_key(&self, vault: &LocalCredentialVaultV1) -> Result<[u8; 32], String> {
+        if let Some(key) = self.read_key_if_present()? {
+            return Ok(key);
+        }
+        if !vault.entries.is_empty() {
+            return Err("existing vault has no key".to_string());
         }
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
@@ -143,7 +141,8 @@ impl LocalEncryptedSecretBackend {
 impl SecretBackend for LocalEncryptedSecretBackend {
     fn set_secret(&self, profile_id: &str, password: &str) -> Result<(), String> {
         let _guard = self.lock.lock();
-        let key = self.load_or_create_key()?;
+        let mut vault = self.read_vault()?;
+        let key = self.load_or_create_key(&vault)?;
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|e| format!("failed to initialize local vault cipher: {e}"))?;
         let mut nonce_bytes = [0u8; 12];
@@ -159,7 +158,6 @@ impl SecretBackend for LocalEncryptedSecretBackend {
             )
             .map_err(|_| "failed to encrypt credential".to_string())?;
 
-        let mut vault = self.read_vault().unwrap_or_default();
         vault.entries.insert(
             profile_id.to_string(),
             EncryptedSecretEntry {
@@ -219,11 +217,20 @@ fn write_atomic_private(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err.to_string());
     }
     std::fs::rename(&temp, path).map_err(|e| {
         let _ = std::fs::remove_file(&temp);
@@ -320,16 +327,15 @@ impl CredentialStore {
         profile_id: Option<&str>,
     ) -> Option<SavedConnectionProfile> {
         let _guard = self.lock.lock();
-        let mut index = self.read_index().unwrap_or_default();
+        let mut index = self.read_index()?;
 
         let existing_pos = if let Some(pid) = profile_id {
             let pos = index.profiles.iter().position(|p| p.id == pid)?;
             Some(pos)
         } else {
-            index
-                .profiles
-                .iter()
-                .position(|p| p.server_url == credential.server_url && p.username == credential.username)
+            index.profiles.iter().position(|p| {
+                p.server_url == credential.server_url && p.username == credential.username
+            })
         };
 
         if existing_pos.is_none() && index.profiles.len() >= MAX_PROFILE_COUNT {
@@ -340,7 +346,12 @@ impl CredentialStore {
             .map(|i| index.profiles[i].id.clone())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        // Never fall back to plaintext: OS keychain write MUST succeed before saving metadata.
+        // Keep the previous secret available for rollback if the index cannot be committed.
+        let previous = if existing_pos.is_some() {
+            self.backend.get_secret(&id).ok()?
+        } else {
+            None
+        };
         if self.backend.set_secret(&id, &credential.password).is_err() {
             return None;
         }
@@ -359,7 +370,9 @@ impl CredentialStore {
         index.default_profile_id = Some(id.clone());
 
         if self.write_index(&index).is_err() {
-            if existing_pos.is_none() {
+            if let Some(secret) = previous {
+                let _ = self.backend.set_secret(&id, &secret);
+            } else {
                 let _ = self.backend.delete_secret(&id);
             }
             return None;
@@ -423,22 +436,30 @@ impl CredentialStore {
     pub fn delete(&self, profile_id: &str) -> bool {
         let _guard = self.lock.lock();
         let Some(mut index) = self.read_index() else {
-            return true;
+            return false;
         };
         let prev_len = index.profiles.len();
         index.profiles.retain(|p| p.id != profile_id);
+        if self.backend.delete_secret(profile_id).is_err() {
+            return false;
+        }
         if index.profiles.len() == prev_len {
             return true;
         }
         if index.default_profile_id.as_deref() == Some(profile_id) {
             index.default_profile_id = index.profiles.first().map(|p| p.id.clone());
         }
-        let _ = self.backend.delete_secret(profile_id);
         self.write_index(&index).is_ok()
     }
 
     fn read_index(&self) -> Option<CredentialIndexV3> {
-        let raw = std::fs::read_to_string(&self.index_path).ok()?;
+        let raw = match std::fs::read_to_string(&self.index_path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Some(CredentialIndexV3::default());
+            }
+            Err(_) => return None,
+        };
         let parsed: CredentialIndexV3 = serde_json::from_str(&raw).ok()?;
         if parsed.version != 3 || parsed.profiles.len() > MAX_PROFILE_COUNT {
             return None;
@@ -457,6 +478,47 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tempfile::tempdir;
+
+    fn test_input() -> StoredCredentialInput {
+        StoredCredentialInput {
+            server_url: "https://example.invalid".into(),
+            username: "listener".into(),
+            password: Uuid::new_v4().to_string(),
+        }
+    }
+
+    #[test]
+    fn rejects_unreadable_index_or_vault_without_overwriting_or_confirming_delete() {
+        for file in [PROFILE_INDEX_FILE, VAULT_FILE] {
+            let dir = tempdir().unwrap();
+            let store = CredentialStore::new_local(dir.path().to_owned());
+            let profile = store.save(&test_input(), None).unwrap();
+            let path = dir.path().join(file);
+            let original = std::fs::read(&path).unwrap();
+            for bad in ["{", r#"{"version":99,"entries":{},"profiles":[]}"#] {
+                std::fs::write(&path, bad).unwrap();
+                let mut other = test_input();
+                other.username = "other".into();
+                assert!(store.save(&other, None).is_none());
+                assert!(!store.delete(&profile.id));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+            }
+            std::fs::write(&path, original).unwrap();
+            assert!(store.load(Some(&profile.id)).is_some());
+            assert!(store.delete(&profile.id));
+        }
+    }
+
+    #[test]
+    fn never_replaces_missing_key_of_existing_vault() {
+        let dir = tempdir().unwrap();
+        let store = CredentialStore::new_local(dir.path().to_owned());
+        store.save(&test_input(), None).unwrap();
+        let key = dir.path().join(VAULT_KEY_FILE);
+        std::fs::rename(&key, dir.path().join("backup")).unwrap();
+        assert!(store.save(&test_input(), None).is_none());
+        assert!(!key.exists());
+    }
 
     struct SharedMemoryBackend(Arc<MemorySecretBackend>);
     impl SecretBackend for SharedMemoryBackend {

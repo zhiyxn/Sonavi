@@ -154,8 +154,13 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             emit(DecodeEvent::Error {
                 generation_id: gen_id,
                 reason,
-                message: format!("音频流加载失败：{err}"),
-                can_fallback: !cfg.is_transcode,
+                message: if reason == "buffer-timeout" {
+                    "音频流响应超时。"
+                } else {
+                    "音频流加载失败，请检查网络和服务器。"
+                }
+                .to_string(),
+                can_fallback: false,
             });
             return;
         }
@@ -176,6 +181,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
         }
     }
 
+    let read_failure = stream.read_failure.clone();
     let mss = MediaSourceStream::new(Box::new(stream), Default::default());
     let probed = match symphonia::default::get_probe().format(
         &hint,
@@ -191,6 +197,13 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             if ctrl.cancel.is_cancelled() {
                 return;
             }
+            let (reason, category, message) = match read_failure.get() {
+                Some(std::io::ErrorKind::TimedOut) => {
+                    ("buffer-timeout", "timeout", "音频缓冲超时。")
+                }
+                Some(_) => ("stream", "broken-stream", "音频传输中断，请重试。"),
+                None => ("decode", "decode", "无法解析音频格式。"),
+            };
             cfg.diagnostics.record(DiagnosticRecordInput {
                 stage: "audio-decode".to_string(),
                 proxy_mode: cfg.proxy_mode,
@@ -204,16 +217,16 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                 response_bytes: None,
                 queue_ms: None,
                 upstream_ms: None,
-                error_category: "decode".to_string(),
+                error_category: category.to_string(),
                 error_name: Some("ProbeError".to_string()),
                 error_detail: Some(err.to_string()),
                 duration_ms: job_started.elapsed().as_millis() as u64,
             });
             emit(DecodeEvent::Error {
                 generation_id: gen_id,
-                reason: "decode",
-                message: format!("无法解析音频格式：{err}"),
-                can_fallback: !cfg.is_transcode,
+                reason,
+                message: message.to_string(),
+                can_fallback: reason == "decode" && !cfg.is_transcode,
             });
             return;
         }
@@ -256,11 +269,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
     let codec_params = track.codec_params.clone();
     let time_base = codec_params.time_base;
     let src_sample_rate = codec_params.sample_rate.unwrap_or(44_100);
-    let src_channels = codec_params
-        .channels
-        .map(|c| c.count())
-        .unwrap_or(2)
-        .max(1);
+    let src_channels = codec_params.channels.map(|c| c.count()).unwrap_or(2).max(1);
     let probed_duration = codec_params
         .n_frames
         .map(|frames| frames as f64 / src_sample_rate as f64);
@@ -339,13 +348,24 @@ fn run_decode_job(cfg: DecodeJobConfig) {
 
     if let Some(seek_secs) = cfg.initial_seek_secs {
         if seek_secs > 0.0 && !cfg.is_transcode {
-            let _ = format.seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: Time::from(seek_secs),
-                    track_id: Some(track_id),
-                },
-            );
+            if format
+                .seek(
+                    SeekMode::Accurate,
+                    SeekTo::Time {
+                        time: Time::from(seek_secs),
+                        track_id: Some(track_id),
+                    },
+                )
+                .is_err()
+            {
+                emit(DecodeEvent::Error {
+                    generation_id: gen_id,
+                    reason: "seek",
+                    message: "无法恢复播放位置，请从头播放。".into(),
+                    can_fallback: false,
+                });
+                return;
+            }
             decoder.reset();
         }
     }
@@ -559,7 +579,13 @@ fn run_decode_job(cfg: DecodeJobConfig) {
             continue;
         }
 
-        let packet = match format.next_packet() {
+        let result = format.next_packet();
+        // Preserve transport failures even when the format reader maps them to EOF.
+        let result = match (result, read_failure.get()) {
+            (Err(_), Some(kind)) => Err(SymphoniaError::IoError((*kind).into())),
+            (result, _) => result,
+        };
+        let packet = match result {
             Ok(pkt) => pkt,
             Err(SymphoniaError::IoError(ref err))
                 if err.kind() == std::io::ErrorKind::UnexpectedEof =>
@@ -586,9 +612,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                 drop(output_stream);
                 return;
             }
-            Err(SymphoniaError::IoError(ref err))
-                if err.kind() == std::io::ErrorKind::TimedOut =>
-            {
+            Err(SymphoniaError::IoError(ref err)) if err.kind() == std::io::ErrorKind::TimedOut => {
                 cfg.diagnostics.record(DiagnosticRecordInput {
                     stage: "audio-decode".to_string(),
                     proxy_mode: cfg.proxy_mode,
@@ -646,7 +670,7 @@ fn run_decode_job(cfg: DecodeJobConfig) {
                 emit(DecodeEvent::Error {
                     generation_id: gen_id,
                     reason: "stream",
-                    message: format!("音频解码中断：{err}"),
+                    message: "音频传输或解码中断，请重试。".to_string(),
                     can_fallback: false,
                 });
                 drop(output_stream);
@@ -762,8 +786,8 @@ fn run_decode_job(cfg: DecodeJobConfig) {
         if last_progress_emit.elapsed() >= Duration::from_millis(220) {
             last_progress_emit = Instant::now();
             // Subtract buffered-but-unplayed latency for accurate lyric sync
-            let buffered_secs = (pcm_buffer.lock().len() as f64)
-                / (out_sample_rate as f64 * out_channels as f64);
+            let buffered_secs =
+                (pcm_buffer.lock().len() as f64) / (out_sample_rate as f64 * out_channels as f64);
             emit(DecodeEvent::Progress {
                 generation_id: gen_id,
                 segment_secs: (current_secs - buffered_secs).max(0.0),
@@ -928,5 +952,58 @@ mod tests {
         assert_eq!(stereo[1], 0.25);
         assert_eq!(stereo[6], 1.0);
         assert_eq!(stereo[7], 1.0);
+    }
+
+    #[test]
+    fn disconnect_during_format_probe_is_not_a_codec_failure() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/stream", server.local_addr().unwrap())).unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            assert!(socket.read(&mut [0; 4096]).unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nID3").unwrap();
+        });
+        let event = decode_failure(url);
+        responder.join().unwrap();
+        assert!(matches!(
+            event,
+            DecodeEvent::Error {
+                reason: "stream",
+                can_fallback: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stream_errors_hide_request_urls() {
+        let url = Url::parse("http://127.0.0.1:0/mock?review=HARMLESS_MARKER").unwrap();
+        let DecodeEvent::Error { message, .. } = decode_failure(url) else {
+            panic!("expected player error")
+        };
+        assert!(!message.contains("HARMLESS_MARKER"));
+    }
+
+    fn decode_failure(url: Url) -> DecodeEvent {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = DecodeJobConfig {
+            generation_id: 1,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            url,
+            content_type_hint: None,
+            is_transcode: false,
+            initial_seek_secs: None,
+            rt: runtime.handle().clone(),
+            diagnostics: Arc::new(NetworkDiagnosticRecorder::new()),
+            proxy_mode: ProxyMode::Direct,
+            control: PlaybackControl::new(false, 0.),
+            on_event: Arc::new(move |event| {
+                tx.send(event).unwrap();
+            }),
+        };
+        run_decode_job(cfg);
+        rx.try_recv().unwrap()
     }
 }

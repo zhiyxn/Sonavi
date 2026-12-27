@@ -269,7 +269,7 @@ async fn connection_forget(
         return Ok(false);
     };
     state.revoke_session(&session_id);
-    let _ = state.desktop_state.clear_paused_queue();
+    let _ = state.desktop_state.clear_queue_for(&connected.account_hash());
     let _ = state.cover_cache.clear(&connected.account_hash()).await;
     Ok(true)
 }
@@ -753,7 +753,9 @@ fn desktop_refresh_queue_playback(
 
 #[tauri::command]
 fn desktop_clear_paused_queue(state: tauri::State<'_, AppState>) -> bool {
-    state.desktop_state.clear_paused_queue().is_ok()
+    state.connection.get_current_session().is_some_and(|session| {
+        state.desktop_state.clear_queue_for(&session.account_hash()).is_ok()
+    })
 }
 
 #[tauri::command]
@@ -908,19 +910,18 @@ pub fn run() {
             let power_audio = state.audio.clone();
             let power_net = state.network_policy.clone();
             let power_diag = state.diagnostics.clone();
-            let power_handles = state.media_handles.clone();
             let power_conn = state.connection.clone();
             start_power_monitor(Arc::new(move |ev| match ev {
                 PowerEvent::SuspendOrLock => {
                     power_diag.record_lifecycle_event("system-suspend", power_net.get_proxy_mode());
-                    power_audio.pause();
+                    power_audio.suspend_for_system();
                 }
                 PowerEvent::ResumeOrUnlock => {
                     power_diag.record_lifecycle_event("system-resume", power_net.get_proxy_mode());
-                    power_audio.pause();
+                    power_audio.suspend_for_system();
                     power_net.reset_connections();
                     if let Some(sid) = power_conn.get_current_session_id() {
-                        power_handles.revoke_session(&sid);
+                        power_audio.renew_session_handles(&sid);
                     }
                     emit_desktop_command(&power_app, "network-resumed");
                 }

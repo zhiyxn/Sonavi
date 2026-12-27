@@ -45,6 +45,8 @@ pub struct QueueEntry {
     pub track_id: String,
     pub scope: PlaybackScope,
     pub track: TrackSummary,
+    #[serde(skip)]
+    pub cover_art_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +63,7 @@ pub struct PlayerSnapshot {
     pub playback_order: String,
     pub repeat_mode: String,
     pub playback_history: Vec<String>,
+    pub can_go_next: bool,
     pub scrobble_error: String,
 }
 

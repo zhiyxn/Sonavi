@@ -146,6 +146,8 @@ export function useDesktopIntegration(options?: {
   const flushPausedQueue = async (): Promise<boolean> => {
     const connected = session.connection
     if (!connected || readySessionId !== connected.sessionId) return false
+    // Rust persists native queue mutations, including the original cover IDs.
+    if (isNativeBackend) return true
     try {
       return await queuePersistence.flush(createQueueSaveRequest(connected.sessionId))
     } catch {
@@ -173,6 +175,10 @@ export function useDesktopIntegration(options?: {
     else if (command === 'previous') await player.previous()
     else if (command === 'pause-for-system') player.pause()
     else if (command === 'network-resumed') {
+      if (isNativeBackend) {
+        await queryClient.invalidateQueries()
+        return
+      }
       player.pause()
       const connected = session.connection
       if (connected) {

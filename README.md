@@ -24,7 +24,7 @@ Sonavi is a lightweight, native-feeling cross-platform desktop music client for 
 - **Transcoding & diagnostics**: original stream playback, optional MP3-compatible transcoding with `transcodeOffset` seeking, unified proxy policy, account-isolated cover cache (128 MiB LRU), and redacted diagnostics export;
 - **Desktop integration**: Windows tray & macOS menu-bar controls, native OS media keys (SMTC / Now Playing), single-instance lock, safe restart, paused queue restore, Simplified Chinese / English UI, and update checks with browser download links;
 - **Security boundaries**: credentials stored exclusively by the Rust backend in a local `AES-256-GCM` encrypted vault inside the app data directory (owner-only permissions, no OS Keychain prompts, no plaintext fallback), strict Tauri CSP (`default-src 'none'`), `withGlobalTauri: false`, and never bypassing TLS verification;
-- **Releases**: the latest published pre-release is [v0.1.0-rc.8](https://github.com/zhiyxn/Sonavi/releases/tag/v0.1.0-rc.8) (legacy Electron build; verify with `SHA256SUMS.txt`). The Tauri v2 + Rust architecture is currently on `main` and awaiting its first cross-platform release build.
+- **Releases**: [v0.2.0-rc.1](https://github.com/zhiyxn/Sonavi/releases/tag/v0.2.0-rc.1) is the first Tauri pre-release. Verify downloads against `SHA256SUMS.txt`. Sign in again when upgrading from the previous desktop architecture.
 
 Project documentation is currently written in Chinese; an English translation is planned.
 
@@ -42,13 +42,13 @@ Project documentation is currently written in Chinese; an English translation is
 
 ### 公开测试版下载
 
-当前 GitHub Releases 最新公开安装包仍为上一代架构的 [v0.1.0-rc.8 Pre-release](https://github.com/zhiyxn/Sonavi/releases/tag/v0.1.0-rc.8)（历史版本见 [所有 Releases](https://github.com/zhiyxn/Sonavi/releases)）：
+[v0.2.0-rc.1 Pre-release](https://github.com/zhiyxn/Sonavi/releases/tag/v0.2.0-rc.1) 是首个 Tauri 测试版。其他版本见[所有 Releases](https://github.com/zhiyxn/Sonavi/releases)。
 
-- Windows x64：`Sonavi-0.1.0-rc.8-win-x64.exe`
-- macOS Intel x64：`Sonavi-0.1.0-rc.8-mac-x64.dmg`
-- macOS Apple Silicon arm64：`Sonavi-0.1.0-rc.8-mac-arm64.dmg`
+- Windows x64：`Sonavi-0.2.0-rc.1-win-x64.exe`
+- macOS Intel x64：`Sonavi-0.2.0-rc.1-mac-x64.dmg`
+- macOS Apple Silicon arm64：`Sonavi-0.2.0-rc.1-mac-arm64.dmg`
 
-下载后请使用 Release 中的 `SHA256SUMS.txt` 校验文件完整性。当前 `main` 分支的 Tauri v2 + Rust 新版安装包将在完成三平台验证后发布。
+下载后请使用同一 Release 的 `SHA256SUMS.txt` 校验文件完整性。从 v0.1.0 系列升级后需重新登录。
 
 ### 从源码运行（Tauri v2 + Rust）
 
@@ -78,7 +78,7 @@ npm run dev
 
 - `main` 分支已完成 **Tauri v2 + Rust 原生音频引擎**迁移、Electron 遗留清理、音乐页 `search3` 500 首分块预取与全新桌面 UI 重构；
 - **macOS Intel x64** 已完成本机前后端测试、应用构建、真实服务器无损 FLAC 播放、500 首分页、歌词与 Scrobble 诊断验证；
-- **Windows 11 x64** 与 **macOS Apple Silicon arm64** 的新 Tauri 架构实机运行、打包与物理听音仍待验证；
+- **Windows 11 x64** 与 **macOS Apple Silicon arm64** 已通过候选版 CI 打包，实机安装、运行与物理听音仍待验证；
 - Sonavi 仍处于 Pre-release 开发测试阶段，不代表正式稳定版。
 
 ## 开源协议

@@ -558,3 +558,9 @@ rc.8 本地从锁文件重新执行 `npm ci` 后，Electron 44.3.0 尚未安装�
 1. **本地加密落盘与文件权限**：在 `appDataDir` 生成随机 256 位主密钥（`credentials.key`）并以 `AES-256-GCM`（每条随机 96 位 Nonce + `profile_id` 作为 AAD 认证绑定）加密保存凭据至 `credentials.vault.v1.json`，索引文件 `credentials.v3.json` 仍不含任何密码；所有文件均通过临时文件 + `0o600` 权限（Unix）+ 原子重命名写入。
 2. **保留功能与安全红线**：保留下次启动自动登录（`connection_restore`）与最多 20 个已保存服务器切换/删除；继续严禁明文落盘，严禁凭据进入 renderer store、`localStorage`、日志或认证 URL，密文损坏或鉴权失败时不回退明文。
 3. **安全边界说明**：该方案以操作系统当前用户目录隔离与文件级加密取代系统钥匙串硬件隔离，不提供系统锁屏级钥匙串拦截，已在前端文案、`README.md` 与 `AGENTS.md` 中如实表述为“本地加密”。旧版保存在 macOS Keychain / Windows Credential Manager 中的凭据不会自动迁移，更新后需重新登录一次以写入本地加密库。
+
+## D051：原生播放状态与系统锁屏监听（2026-12-27）
+
+- Rust 负责下一首可用性、当前流策略、队列持久化和任务代号。会话失效仅释放内存队列，主动清空同步删除当前账号的暂停队列。队列只保存已在后端解析并核对会话的封面资源 ID，重新连接时再生成句柄。
+- 凭据库仅在目标文件不存在时初始化。读取失败须保留原数据，密文删除失败须保留索引供重试。播放器错误文案不得包含请求 URL。
+- 锁屏与睡眠通知独立于 WebView。macOS 13+ x64/arm64 采用 Xcode 命令行工具与系统 Foundation/AppKit，使用锁文件已有的 objc2-foundation、objc2-app-kit 和 block2。Windows 11 x64 使用 MSVC 和 Windows SDK 的 Wtsapi32、User32、Kernel32，由 windows-sys 绑定。仅在对应目标编译，原生事件交付须分别实机验证。

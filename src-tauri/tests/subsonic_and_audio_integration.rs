@@ -3,9 +3,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use sonavi_lib::audio::stream::BoundedRangeStream;
+use sonavi_lib::audio::{AudioEngineState, NativeAudioEngine, PlaybackScope};
 use sonavi_lib::connection::ConnectionService;
 use sonavi_lib::cover::{CoverCacheService, CoverProtocolService};
 use sonavi_lib::credentials::{CredentialStore, MemorySecretBackend};
+use sonavi_lib::desktop_state::DesktopStateService;
 use sonavi_lib::diagnostics::NetworkDiagnosticRecorder;
 use sonavi_lib::library::LibraryService;
 use sonavi_lib::media_handles::MediaHandleRegistry;
@@ -123,6 +125,7 @@ async fn start_mock_subsonic_server(
                                 "artist": "Snapshot Artist",
                                 "album": "Snapshot Album",
                                 "duration": 180,
+                                "coverArt": "cov-1",
                                 "contentType": "audio/flac"
                             })
                         })
@@ -252,7 +255,10 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
     let session_id = match res {
         ConnectionTestResult::Ok(ok) => {
             assert!(ok.server.open_subsonic);
-            assert!(ok.server.extensions.contains(&"transcodeOffset".to_string()));
+            assert!(ok
+                .server
+                .extensions
+                .contains(&"transcodeOffset".to_string()));
             assert_eq!(ok.credential_persistence, "encrypted");
             ok.session_id
         }
@@ -274,7 +280,9 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
             assert_eq!(value.items.len(), 1);
             value.items[0].cover_url.clone().unwrap()
         }
-        sonavi_lib::models::ApiResult::Err { error, .. } => panic!("albums failed: {}", error.message),
+        sonavi_lib::models::ApiResult::Err { error, .. } => {
+            panic!("albums failed: {}", error.message)
+        }
     };
 
     // 3. Cover protocol fetches upstream once, then serves from LRU disk cache
@@ -287,10 +295,8 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
     assert_eq!(cover_hits.load(Ordering::SeqCst), 1); // 0 additional upstream requests!
 
     // 4. BoundedRangeStream + Symphonia real HTTP Range streaming & WAV decode
-    let stream_url = url::Url::parse(&format!(
-        "{base_url}/rest/stream.view?id=t1&format=raw"
-    ))
-    .unwrap();
+    let stream_url =
+        url::Url::parse(&format!("{base_url}/rest/stream.view?id=t1&format=raw")).unwrap();
     let rt = tokio::runtime::Handle::current();
     let client = policy.http_client();
     let proxy_mode = policy.get_proxy_mode();
@@ -418,14 +424,14 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
         sonavi_lib::models::ApiResult::Err { error, .. } => {
             assert_eq!(error.code, "invalid-input");
         }
-        sonavi_lib::models::ApiResult::Ok { .. } => panic!("expected invalid-input for track_count > 500"),
+        sonavi_lib::models::ApiResult::Ok { .. } => {
+            panic!("expected invalid-input for track_count > 500")
+        }
     }
 
     // 5b. Verify cancelling a backpressured audio stream records a cancelled diagnostic cleanly
-    let slow_url = url::Url::parse(&format!(
-        "{base_url}/rest/stream.view?id=slow&format=raw"
-    ))
-    .unwrap();
+    let slow_url =
+        url::Url::parse(&format!("{base_url}/rest/stream.view?id=slow&format=raw")).unwrap();
     let cancel_token = CancellationToken::new();
     let rt2 = tokio::runtime::Handle::current();
     let client2 = policy.http_client();
@@ -469,16 +475,22 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
         e["operation"] == "search3"
             && e["requestContext"] == "kind=tracks,offset=0,count=500,hasQuery=false"
     });
-    assert!(has_search3_ctx, "expected sanitized search3 context in diagnostics");
+    assert!(
+        has_search3_ctx,
+        "expected sanitized search3 context in diagnostics"
+    );
 
-    let has_cover_ttfb = entries.iter().any(|e| {
-        e["stage"] == "cover" && e["responseHeadersMs"].is_number()
-    });
-    assert!(has_cover_ttfb, "expected responseHeadersMs on upstream cover fetch");
+    let has_cover_ttfb = entries
+        .iter()
+        .any(|e| e["stage"] == "cover" && e["responseHeadersMs"].is_number());
+    assert!(
+        has_cover_ttfb,
+        "expected responseHeadersMs on upstream cover fetch"
+    );
 
-    let has_audio_ttfb = entries.iter().any(|e| {
-        e["stage"] == "audio-original" && e["responseHeadersMs"].is_number()
-    });
+    let has_audio_ttfb = entries
+        .iter()
+        .any(|e| e["stage"] == "audio-original" && e["responseHeadersMs"].is_number());
     assert!(has_audio_ttfb, "expected responseHeadersMs on audio stream");
 
     let has_cancelled_audio = entries.iter().any(|e| {
@@ -490,4 +502,142 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
         has_cancelled_audio,
         "expected cancelled audio-original diagnostic when stream is dropped/cancelled mid-transfer"
     );
+}
+
+#[tokio::test]
+async fn native_paused_queue_restores_seek_and_covers_until_explicit_clear() {
+    let base_url = start_mock_subsonic_server(
+        Arc::new(synthesize_wav_bytes()),
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .await;
+    let dir = tempdir().unwrap();
+    let data = dir.path().to_owned();
+    let credentials = Arc::new(CredentialStore::with_backend(
+        data.clone(),
+        Box::new(MemorySecretBackend::default()),
+    ));
+    let policy = Arc::new(NetworkPolicyService::new(data.clone()).unwrap());
+    let mut settings = policy.get_settings();
+    settings.proxy.mode = sonavi_lib::models::ProxyMode::Direct;
+    policy.update(settings).unwrap();
+    let diag = Arc::new(NetworkDiagnosticRecorder::new());
+    let conn = Arc::new(ConnectionService::new(
+        credentials,
+        policy.clone(),
+        diag.clone(),
+    ));
+    conn.test(ConnectionTestInput {
+        server_url: base_url.clone(),
+        username: "demo".into(),
+        password: uuid::Uuid::new_v4().to_string(),
+        remember_me: false,
+        allow_insecure_http: true,
+        profile_id: None,
+    })
+    .await;
+    let session = conn.get_current_session().unwrap();
+    let account = session.account_hash();
+    let sid = session.session_id;
+    let scope = PlaybackScope {
+        session_id: sid.clone(),
+        server_id: base_url,
+        account_id: sid.clone(),
+    };
+    let handles = Arc::new(MediaHandleRegistry::new());
+    let library = LibraryService::new(conn.clone(), policy.clone(), diag.clone(), handles.clone());
+    let desktop = Arc::new(DesktopStateService::new(data.clone()));
+    let engine = NativeAudioEngine::new(
+        conn,
+        handles.clone(),
+        policy,
+        diag,
+        desktop,
+        Some(tokio::runtime::Handle::current()),
+    );
+    let result = library
+        .search(SearchRequest {
+            session_id: sid.clone(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            query: String::new(),
+            artist_offset: 0,
+            album_offset: 0,
+            track_offset: 0,
+            artist_count: 0,
+            album_count: 0,
+            track_count: 2,
+        })
+        .await;
+    let sonavi_lib::models::ApiResult::Ok { value, .. } = result else {
+        panic!("mock search failed")
+    };
+    let cover = value.tracks[0].cover_url.clone().unwrap();
+    engine.replace_queue(value.tracks, 1, scope.clone(), false);
+    engine.invalidate_session(&sid);
+    handles.revoke_session(&sid);
+    let restored = DesktopStateService::new(data.clone())
+        .restore_paused_queue(&account)
+        .unwrap();
+    assert_eq!(restored.current_index, 1);
+    assert_eq!(restored.tracks[0].cover_art_id.as_deref(), Some("cov-1"));
+    let tracks = library.rehydrate_tracks(&sid, &restored.tracks);
+    let fresh_cover = tracks[0].cover_url.clone().unwrap();
+    assert_ne!(cover, fresh_cover);
+    assert!(handles.resolve(&fresh_cover).is_some());
+
+    // Stop synchronously on Loading, before opening an output device or playing audio.
+    let weak = Arc::downgrade(&engine);
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.add_listener(Arc::new(move |snap| {
+        if snap.state == AudioEngineState::Loading {
+            tx.send(snap.current_time).unwrap();
+            weak.upgrade().unwrap().suspend_for_system();
+        }
+    }));
+    for transcode in [false, true] {
+        let mut queue = tracks.clone();
+        if transcode {
+            queue[1].playback.stream_mode = sonavi_lib::models::PlaybackStreamMode::Transcode;
+            queue[1].playback.seek_mode = sonavi_lib::models::PlaybackSeekMode::TranscodeOffset;
+        }
+        engine.restore_queue(queue, 1, scope.clone(), "sequential".into(), "off".into());
+        engine.seek(90.);
+        assert_eq!(engine.snapshot().state, AudioEngineState::Paused);
+        engine.toggle();
+        assert_eq!(rx.try_recv().unwrap(), 90.);
+        assert_eq!(engine.snapshot().state, AudioEngineState::Paused);
+    }
+    engine.renew_session_handles(&sid);
+    assert!(handles.resolve(&fresh_cover).is_none());
+    assert!(handles
+        .resolve(engine.snapshot().queue[0].track.cover_url.as_ref().unwrap())
+        .is_some());
+    assert_eq!(engine.snapshot().current_time, 90.);
+    engine.remove_queue_entry(&engine.snapshot().queue[0].queue_entry_id);
+    let last = engine.snapshot().queue[0].queue_entry_id.clone();
+    // Block the atomic rename in this temporary profile, then retry the removal.
+    let state_path = data.join("desktop-state.v1.json");
+    let backup = data.join("backup.json");
+    std::fs::rename(&state_path, &backup).unwrap();
+    std::fs::create_dir(&state_path).unwrap();
+    engine.remove_queue_entry(&last);
+    assert_eq!(engine.snapshot().current_entry_id.as_ref(), Some(&last));
+    assert_eq!(engine.snapshot().queue.len(), 1);
+    assert!(!engine.snapshot().error_message.is_empty());
+    std::fs::remove_dir(&state_path).unwrap();
+    std::fs::rename(&backup, &state_path).unwrap();
+    engine.remove_queue_entry(&last);
+    assert!(engine.snapshot().queue.is_empty());
+    assert!(DesktopStateService::new(data.clone())
+        .restore_paused_queue(&account)
+        .is_none());
+    engine.replace_queue(tracks, 0, scope, false);
+    assert!(DesktopStateService::new(data.clone())
+        .restore_paused_queue(&account)
+        .is_some());
+    engine.clear_queue();
+    engine.flush_paused_queue();
+    assert!(DesktopStateService::new(data)
+        .restore_paused_queue(&account)
+        .is_none());
 }

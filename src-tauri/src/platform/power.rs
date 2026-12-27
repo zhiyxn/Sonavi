@@ -1,4 +1,43 @@
-use std::sync::Arc;
+use std::sync::{
+    mpsc::{self, Sender},
+    Arc,
+};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[derive(Clone, Copy)]
+enum Signal {
+    Lock,
+    Unlock,
+    Sleep,
+    Wake,
+}
+
+#[derive(Default)]
+struct PowerState {
+    locked: bool,
+    sleeping: bool,
+}
+
+impl PowerState {
+    fn handle(&mut self, signal: Signal) -> Option<PowerEvent> {
+        let suspended = self.locked || self.sleeping;
+        match signal {
+            Signal::Lock => self.locked = true,
+            Signal::Unlock => self.locked = false,
+            Signal::Sleep => self.sleeping = true,
+            Signal::Wake => self.sleeping = false,
+        }
+        match (suspended, self.locked || self.sleeping) {
+            (false, true) => Some(PowerEvent::SuspendOrLock),
+            (true, false) => Some(PowerEvent::ResumeOrUnlock),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum PowerEvent {
@@ -25,32 +64,48 @@ fn detect_sleep_resume(wall_delta_secs: f64, mono_delta_secs: f64) -> bool {
 pub fn start_power_monitor(callback: Arc<dyn Fn(PowerEvent) + Send + Sync>) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        // Lightweight sleep/wake detector using monotonic vs wall-clock drift detection,
-        // safe regardless of whether the WebView window is currently alive or destroyed.
-        std::thread::Builder::new()
-            .name("sonavi-power-monitor".to_string())
+        let (tx, rx) = mpsc::channel();
+        #[cfg(target_os = "macos")]
+        macos::subscribe(tx);
+        #[cfg(target_os = "windows")]
+        windows::subscribe(tx);
+        let _ = std::thread::Builder::new()
+            .name("sonavi-power-monitor".into())
             .spawn(move || {
                 use std::time::{Duration, Instant, SystemTime};
+                let mut state = PowerState::default();
                 let mut last_wall = SystemTime::now();
                 let mut last_mono = Instant::now();
                 loop {
-                    std::thread::sleep(Duration::from_secs(2));
-                    let now_wall = SystemTime::now();
-                    let now_mono = Instant::now();
-                    let mono_delta = now_mono.duration_since(last_mono).as_secs_f64();
-                    let wall_delta = now_wall
+                    let event = rx.recv_timeout(Duration::from_secs(2));
+                    let now = SystemTime::now();
+                    let elapsed = last_mono.elapsed().as_secs_f64();
+                    let wall = now
                         .duration_since(last_wall)
                         .map(|d| d.as_secs_f64())
-                        .unwrap_or(mono_delta);
-                    if detect_sleep_resume(wall_delta, mono_delta) {
-                        callback(PowerEvent::SuspendOrLock);
-                        callback(PowerEvent::ResumeOrUnlock);
+                        .unwrap_or(elapsed);
+                    last_mono = Instant::now();
+                    last_wall = now;
+                    match event {
+                        Ok(signal) => {
+                            if let Some(action) = state.handle(signal) {
+                                callback(action);
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // Only infer a missed sleep cycle if no native event was delivered.
+                            if !state.locked
+                                && !state.sleeping
+                                && detect_sleep_resume(wall, elapsed)
+                            {
+                                callback(PowerEvent::SuspendOrLock);
+                                callback(PowerEvent::ResumeOrUnlock);
+                            }
+                        }
                     }
-                    last_wall = now_wall;
-                    last_mono = now_mono;
                 }
-            })
-            .ok();
+            });
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -62,6 +117,30 @@ pub fn start_power_monitor(callback: Arc<dyn Fn(PowerEvent) + Send + Sync>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_and_sleep_overlap_without_premature_resume() {
+        let mut state = PowerState::default();
+        assert!(matches!(
+            state.handle(Signal::Lock),
+            Some(PowerEvent::SuspendOrLock)
+        ));
+        assert!(state.handle(Signal::Sleep).is_none());
+        assert!(state.handle(Signal::Wake).is_none());
+        assert!(matches!(
+            state.handle(Signal::Unlock),
+            Some(PowerEvent::ResumeOrUnlock)
+        ));
+        assert!(state.handle(Signal::Unlock).is_none());
+        assert!(matches!(
+            state.handle(Signal::Lock),
+            Some(PowerEvent::SuspendOrLock)
+        ));
+        assert!(matches!(
+            state.handle(Signal::Unlock),
+            Some(PowerEvent::ResumeOrUnlock)
+        ));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

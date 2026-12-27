@@ -21,10 +21,12 @@ export class PlaybackReportingController {
   private activeEntryId: string | null = null
   private previousState: AudioEngineState = 'idle'
   private previousTime = 0
+  private previousObservedAt = 0
   private listenedSeconds = 0
   private playedAtMs = 0
   private nowPlayingAttempted = false
   private submissionAttempted = false
+  private seeked = false
 
   constructor(
     private readonly report: ReportPlayback,
@@ -38,18 +40,26 @@ export class PlaybackReportingController {
       return
     }
 
+    const observedAt = this.now()
     if (observation.queueEntryId !== this.activeEntryId) {
       this.reset(observation.queueEntryId, observation)
+    } else if (observation.state === 'seeking') {
+      this.seeked = true
     } else if (this.previousState === 'playing') {
       const delta = observation.currentTime - this.previousTime
       if (delta > 0 && delta <= MAX_CONTINUOUS_PROGRESS_SECONDS) {
         this.listenedSeconds += delta
+      } else if (
+        delta > MAX_CONTINUOUS_PROGRESS_SECONDS &&
+        delta > (observedAt - this.previousObservedAt) / 1000 + 1
+      ) {
+        this.seeked = true
       }
     }
 
     if (observation.state === 'playing' && !this.nowPlayingAttempted) {
       this.nowPlayingAttempted = true
-      this.playedAtMs = this.now()
+      this.playedAtMs = observedAt
       this.send(observation, false)
     }
 
@@ -60,7 +70,7 @@ export class PlaybackReportingController {
     if (
       this.nowPlayingAttempted &&
       !this.submissionAttempted &&
-      (this.listenedSeconds >= threshold || observation.state === 'ended')
+      (this.listenedSeconds >= threshold || (observation.state === 'ended' && !this.seeked))
     ) {
       this.submissionAttempted = true
       this.send(observation, true)
@@ -68,6 +78,7 @@ export class PlaybackReportingController {
 
     this.previousState = observation.state
     this.previousTime = observation.currentTime
+    this.previousObservedAt = observedAt
   }
 
   private reset(entryId: string | null, observation: PlaybackObservation): void {
@@ -78,6 +89,7 @@ export class PlaybackReportingController {
     this.playedAtMs = 0
     this.nowPlayingAttempted = false
     this.submissionAttempted = false
+    this.seeked = observation.state === 'seeking' || observation.currentTime > 0
   }
 
   private send(observation: PlaybackObservation, submission: boolean): void {

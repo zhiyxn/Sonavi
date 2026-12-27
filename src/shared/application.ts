@@ -39,6 +39,7 @@ export interface NativePlayerSnapshot {
   playbackOrder: 'sequential' | 'shuffle'
   repeatMode: 'off' | 'all' | 'one'
   playbackHistory: string[]
+  canGoNext: boolean
   scrobbleError: string
 }
 
