@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref } from 'vue'
-import { Heart } from '@lucide/vue'
+import { Heart, Search } from '@lucide/vue'
 import type { AlbumListType, AlbumSummary, TrackSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
 import { useErrorToast } from '../lib/notifications'
@@ -250,15 +250,15 @@ function appendTrack(track: TrackSummary): void {
     :class="selectedAlbumId ? 'album-detail-page' : 'min-h-full'"
     aria-labelledby="library-title"
   >
-    <div class="library-page-header mb-8 flex items-end justify-between gap-4">
-      <div>
+    <div class="library-page-header">
+      <div class="min-w-0">
         <p class="eyebrow">LIBRARY</p>
-        <h1 id="library-title" class="mt-4 text-4xl font-medium tracking-[-0.04em]">
+        <h1 id="library-title" class="truncate">
           {{ selectedAlbumId ? t('专辑详情') : title }}
         </h1>
-        <p class="mt-2 text-sm text-sonavi-muted">{{ serverName }} · {{ t('真实 OpenSubsonic 数据') }}</p>
+        <p class="page-subtitle">{{ serverName }} · {{ t('真实 OpenSubsonic 数据') }}</p>
       </div>
-      <div class="flex gap-2">
+      <div class="page-actions">
         <Button
           variant="outline"
           :disabled="selectedAlbumId ? albumQuery.isFetching.value : listFetching"
@@ -296,7 +296,8 @@ function appendTrack(track: TrackSummary): void {
       role="search"
       @submit.prevent="submitSearch"
     >
-      <label class="search-field">
+      <label class="search-field has-icon">
+        <Search :size="16" class="search-field-icon" aria-hidden="true" />
         <span class="sr-only">{{ t('搜索专辑') }}</span>
         <Input
           v-model="searchInput"
@@ -311,10 +312,10 @@ function appendTrack(track: TrackSummary): void {
     </form>
 
     <template v-if="selectedAlbumId">
-      <p v-if="albumQuery.isPending.value" role="status">{{ t('正在读取专辑…') }}</p>
+      <p v-if="albumQuery.isPending.value" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取专辑…') }}</p>
       <div
         v-else-if="albumQuery.isError.value"
-        class="rounded-2xl border border-sonavi-border bg-sonavi-raised p-6"
+        class="state-card"
         role="alert"
       >
         <p>{{ t(albumQuery.error.value?.message ?? '专辑详情加载失败。') }}</p>
@@ -326,29 +327,34 @@ function appendTrack(track: TrackSummary): void {
             v-if="albumQuery.data.value.coverUrl"
             :src="albumQuery.data.value.coverUrl"
             :alt="t('{name} 封面', { name: albumQuery.data.value.name })"
-            class="aspect-square w-full rounded-2xl bg-sonavi-border object-cover shadow-lg"
+            class="album-detail-cover"
           />
-          <div v-else class="aspect-square rounded-2xl bg-sonavi-border" aria-hidden="true" />
-          <h2 class="mt-4 text-xl font-semibold">{{ albumQuery.data.value.name }}</h2>
-          <p class="text-sm text-sonavi-muted">{{ albumQuery.data.value.artist }}</p>
+          <div v-else class="album-detail-cover" aria-hidden="true" />
+          <div class="album-detail-meta">
+            <h2>{{ albumQuery.data.value.name }}</h2>
+            <p>{{ albumQuery.data.value.artist }}</p>
+            <p class="album-detail-stats">
+              {{ t('{count} 首歌曲', { count: albumQuery.data.value.tracks.length }) }}
+            </p>
+          </div>
         </div>
 
         <ol
-          class="album-track-list rounded-2xl border border-sonavi-border bg-sonavi-raised"
+          class="album-track-list"
           :aria-label="t('歌曲列表')"
           tabindex="0"
         >
           <li
             v-for="(track, index) in albumQuery.data.value.tracks"
             :key="track.id"
-            class="grid grid-cols-[32px_1fr_auto] items-center gap-3 border-b border-sonavi-border px-4 py-3 last:border-b-0"
+            class="album-track-row"
           >
-            <span class="text-xs text-sonavi-muted">{{ track.track ?? index + 1 }}</span>
+            <span class="album-track-index">{{ track.track ?? index + 1 }}</span>
             <span class="min-w-0">
-              <strong class="block truncate text-sm">{{ track.title }}</strong>
-              <small class="block truncate text-sonavi-muted">{{ track.artist }}</small>
+              <strong class="block truncate text-[13.5px] font-medium">{{ track.title }}</strong>
+              <small class="block truncate text-xs text-sonavi-muted">{{ track.artist }}</small>
             </span>
-            <span class="flex gap-2">
+            <span class="track-row-actions">
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -358,7 +364,7 @@ function appendTrack(track: TrackSummary): void {
                 @click="toggleStarred('track', track.id, !track.starred)"
               >
                 <Heart
-                  :size="17"
+                  :size="16"
                   :fill="track.starred ? 'currentColor' : 'none'"
                   :class="{ 'text-[var(--sonavi-accent)]': track.starred }"
                   aria-hidden="true"
@@ -381,10 +387,10 @@ function appendTrack(track: TrackSummary): void {
       </div>
     </template>
 
-    <p v-else-if="listPending" role="status">{{ t('正在读取音乐库…') }}</p>
+    <p v-else-if="listPending" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取音乐库…') }}</p>
     <div
       v-else-if="listIsError && albums.length === 0"
-      class="rounded-2xl border border-sonavi-border bg-sonavi-raised p-6"
+      class="state-card"
       role="alert"
     >
       <p>{{ t(listError?.message ?? '音乐库加载失败。') }}</p>
@@ -395,7 +401,7 @@ function appendTrack(track: TrackSummary): void {
       <p v-if="albums.length === 0" class="text-sm text-sonavi-muted">
         {{ submittedQuery ? t('没有找到“{query}”的专辑。', { query: submittedQuery }) : t('音乐库中暂无专辑。') }}
       </p>
-      <div v-else class="grid grid-cols-2 gap-5 md:grid-cols-3 xl:grid-cols-4">
+      <div v-else class="album-grid">
         <button
           v-for="album in albums"
           :key="album.id"
@@ -403,15 +409,17 @@ function appendTrack(track: TrackSummary): void {
           class="album-card group"
           @click="openAlbum(album)"
         >
-          <DeferredCoverImage
-            v-if="album.coverUrl"
-            :src="album.coverUrl"
-            :alt="t('{name} 封面', { name: album.name })"
-            image-class="aspect-square w-full rounded-xl bg-sonavi-border object-cover"
-            placeholder-class="aspect-square rounded-xl bg-sonavi-border"
-          />
-          <div v-else class="aspect-square rounded-xl bg-sonavi-border" aria-hidden="true" />
-          <strong class="mt-3 block truncate">{{ album.name }}</strong>
+          <span class="album-card-art">
+            <DeferredCoverImage
+              v-if="album.coverUrl"
+              :src="album.coverUrl"
+              :alt="t('{name} 封面', { name: album.name })"
+              image-class="aspect-square w-full rounded-xl bg-sonavi-border object-cover"
+              placeholder-class="aspect-square rounded-xl bg-sonavi-border"
+            />
+            <span v-else class="album-cover-placeholder" aria-hidden="true" />
+          </span>
+          <strong>{{ album.name }}</strong>
           <small class="album-card-meta">
             <span class="album-card-meta-name">{{ album.artist }}</span>
             <span class="album-card-song-count">{{ t('{count} 首歌曲', { count: album.songCount }) }}</span>

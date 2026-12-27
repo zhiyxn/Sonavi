@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref, watch } from 'vue'
-import { Heart } from '@lucide/vue'
+import { Heart, Search } from '@lucide/vue'
 import type { TrackSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
 import { useErrorToast } from '../lib/notifications'
@@ -234,10 +234,15 @@ function appendTrack(track: TrackSummary): void {
 
 <template>
   <section ref="pageSection" class="min-h-full" aria-labelledby="music-title">
-    <p class="eyebrow">MUSIC</p>
-    <h1 id="music-title" class="mt-4 text-4xl font-medium tracking-[-0.04em]">{{ t('音乐') }}</h1>
+    <div class="page-header">
+      <div>
+        <p class="eyebrow">MUSIC</p>
+        <h1 id="music-title">{{ t('音乐') }}</h1>
+      </div>
+    </div>
     <form class="search-form search-form-sticky" role="search" @submit.prevent="submitSearch">
-      <label class="search-field">
+      <label class="search-field has-icon">
+        <Search :size="16" class="search-field-icon" aria-hidden="true" />
         <span class="sr-only">{{ t('搜索歌曲') }}</span>
         <Input
           v-model="input"
@@ -259,32 +264,32 @@ function appendTrack(track: TrackSummary): void {
       </Button>
     </form>
 
-    <p v-if="isPending" class="mt-5" role="status">{{ t('正在读取音乐…') }}</p>
+    <p v-if="isPending" class="mt-5 text-sm text-sonavi-muted" role="status">{{ t('正在读取音乐…') }}</p>
     <div
       v-else-if="isBlockingError"
-      class="mt-6 rounded-2xl border border-sonavi-border bg-sonavi-raised p-6"
+      class="state-card"
       role="alert"
     >
       <p>{{ t(activeErrorMessage ?? '音乐列表加载失败。') }}</p>
       <Button class="mt-4" size="sm" @click="refreshCurrentView">{{ t('重试') }}</Button>
     </div>
     <template v-else>
-      <p v-if="tracks.length === 0 && !pageLoading" class="mt-6 text-sonavi-muted">
+      <p v-if="tracks.length === 0 && !pageLoading" class="mt-6 text-sm text-sonavi-muted">
         {{ submittedQuery ? t('没有找到“{query}”的歌曲。', { query: submittedQuery }) : t('音乐库中暂无歌曲。') }}
       </p>
       <template v-else>
-        <header class="search-result-section-header mt-8">
+        <header class="search-result-section-header">
           <h2>{{ submittedQuery ? t('“{query}”的歌曲', { query: submittedQuery }) : t('全部歌曲') }}</h2>
           <span>{{ pageLoading ? t('第 {page} 页 · 加载中', { page }) : t('第 {page} 页 · {count} 首', { page, count: tracks.length }) }}</span>
         </header>
         <p v-if="pageLoading" class="settings-help" role="status">{{ t('正在加载歌曲第 {page} 页…', { page }) }}</p>
-        <ol v-else class="track-results mt-4">
+        <ol v-else class="track-results">
           <li v-for="track in tracks" :key="track.id">
             <span class="min-w-0">
               <strong>{{ track.title }}</strong>
               <small>{{ track.artist }} · {{ track.album }}</small>
             </span>
-            <span class="flex gap-2">
+            <span class="track-row-actions">
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -294,7 +299,7 @@ function appendTrack(track: TrackSummary): void {
                 @click="toggleStarred('track', track.id, !track.starred)"
               >
                 <Heart
-                  :size="17"
+                  :size="16"
                   :fill="track.starred ? 'currentColor' : 'none'"
                   :class="{ 'text-[var(--sonavi-accent)]': track.starred }"
                   aria-hidden="true"

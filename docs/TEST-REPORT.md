@@ -918,3 +918,19 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 | `cargo test --manifest-path src-tauri/Cargo.toml` | 通过 | 15 项 Rust 单元测试 + 1 项端到端集成测试通过（新增本地 HTTP `/rest/search3.view` 500 首请求、服务端 200 首裁切实际偏移累加、空列表终止及 `trackCount > 500` 拒绝验证）；注：沙箱阻止 `/var/db/xcode_select_link`，在获准使用本机桌面编译环境后通过 |
 
 - 未验证项：真实大曲库 OpenSubsonic 服务器的在线 500 首分块浏览与翻页延迟、Electron 源码/打包应用桌面冒烟、Windows 11 x64 与 macOS 13+ arm64 实机运行与打包验证（均标为**未验证**）。本轮未创建提交、未推送、未发布。
+
+## EchoBox 风格全站 UI 重做验证（2026-12-27）
+
+- 范围：保留 Sonavi 暖石色与琥珀色双主题基调，借鉴 EchoBox Music 简洁原生布局与组件质感，全站重构设计 tokens、shadcn-vue 基础控件、应用外壳与分组导航侧栏、底部播放栏与歌词/队列浮层、专辑画廊/详情、音乐/艺术家列表、收藏、歌单、连接页、服务器管理与设置页。不改变协议、安全边界、IPC/Bridge 契约或业务功能。
+- 环境：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0（npm 10.9.3）、Electron 44.3.0。
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.node.json`、`tsconfig.web.json`、`tsconfig.test.json` 三组全部通过 |
+| `npm test` | 通过 | 38 文件 / 226 项全部通过（含 `interaction-style` 对比度/吸顶/滚动/暗色输入回归、`localization` 中英文全量词条校验与 `app-shell`/`library-ui`/`p06-library-ui` 回归） |
+| `npm run build` | 通过 | Electron main / preload / renderer 生产构建通过 |
+| `npm run build:renderer` | 通过 | Tauri 独立前端 `dist-renderer/` 构建通过 |
+| `node tests/e2e/electron-smoke.mjs` | 通过 | 本机桌面环境运行通过：启动 1,290 ms，播放进度与音量 Slider 轨道对齐 ≤ 1px、播放控制区水平居中 ≤ 1px、吸顶搜索条对齐与 32px 间距、7 个设置卡片 legend 边框对齐、960×640 最小窗口无横向溢出、浅色/深色主题切换与完整播控/歌词/队列/收藏/歌单/诊断/生命周期全部通过；已目视检查 4 张新截图（`p08-current-platform.png`、`p07-lyrics-current-platform.png`、`p08-diagnostics-current-platform.png`、`p09-desktop-current-platform.png`）；随后微调侧栏副标单行与曲目行细分割线并复跑全量 `lint`、`typecheck`、`test` 与双前端构建通过 |
+
+- 未验证项：Windows 11 x64 与 macOS 13+ Apple Silicon arm64 实机渲染与截图验收、Tauri 原生桌面窗口实时目视验收、真实音乐库大封面墙人工体验（均标为**未验证**）。本轮未创建提交、未推送、未发布。

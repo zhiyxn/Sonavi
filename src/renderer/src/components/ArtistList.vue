@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ChevronRight } from '@lucide/vue'
 import type { ArtistSummary } from '../../../shared/library'
 import { t } from '../i18n'
 
@@ -22,10 +23,10 @@ const emit = defineEmits<{ select: [artist: ArtistSummary] }>()
           {{ artist.name.trim().slice(0, 1).toLocaleUpperCase() || '·' }}
         </span>
         <span class="min-w-0">
-          <strong class="block truncate">{{ artist.name }}</strong>
-          <small class="text-sonavi-muted">{{ t('{count} 张专辑', { count: artist.albumCount }) }}</small>
+          <strong class="block truncate text-[14px] font-medium">{{ artist.name }}</strong>
+          <small class="text-xs text-sonavi-muted">{{ t('{count} 张专辑', { count: artist.albumCount }) }}</small>
         </span>
-        <span aria-hidden="true">›</span>
+        <ChevronRight :size="16" class="artist-chevron" aria-hidden="true" />
       </button>
     </li>
   </ul>
@@ -35,10 +36,11 @@ const emit = defineEmits<{ select: [artist: ArtistSummary] }>()
 .artist-list {
   overflow: visible;
   margin: 0;
-  padding: 0;
+  padding: 6px;
   border: 1px solid var(--sonavi-border);
   border-radius: var(--sonavi-card-radius);
   background: var(--sonavi-raised);
+  box-shadow: var(--sonavi-shadow-xs);
   list-style: none;
 }
 
@@ -48,22 +50,19 @@ const emit = defineEmits<{ select: [artist: ArtistSummary] }>()
   gap: 14px;
   align-items: center;
   width: 100%;
-  min-height: 72px;
-  padding: 8px 16px;
+  min-height: 62px;
+  padding: 8px 12px;
   border: 0;
-  border-bottom: 1px solid var(--sonavi-border);
+  border-radius: 10px;
   color: var(--sonavi-ink);
   text-align: left;
   background: transparent;
   cursor: pointer;
-}
-
-.artist-list li:last-child .artist-list-row {
-  border-bottom: 0;
+  transition: background-color 120ms ease;
 }
 
 .artist-list-row:hover {
-  background: color-mix(in srgb, var(--sonavi-accent) 7%, transparent);
+  background: var(--sonavi-hover-surface);
 }
 
 .artist-list-row img,
@@ -74,6 +73,7 @@ const emit = defineEmits<{ select: [artist: ArtistSummary] }>()
 }
 
 .artist-list-row img {
+  border: 1px solid var(--sonavi-border-subtle);
   object-fit: cover;
 }
 
@@ -81,7 +81,18 @@ const emit = defineEmits<{ select: [artist: ArtistSummary] }>()
   display: grid;
   place-items: center;
   color: var(--sonavi-accent);
-  background: var(--sonavi-border);
+  background: var(--sonavi-accent-subtle);
+  font-size: 15px;
   font-weight: 650;
+}
+
+.artist-chevron {
+  color: var(--sonavi-text-tertiary);
+  transition: transform 120ms ease, color 120ms ease;
+}
+
+.artist-list-row:hover .artist-chevron {
+  color: var(--sonavi-ink);
+  transform: translateX(2px);
 }
 </style>

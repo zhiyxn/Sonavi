@@ -276,8 +276,12 @@ async function exportDiagnostics(): Promise<void> {
 
 <template>
   <section class="min-h-full" aria-labelledby="settings-title">
-    <p class="eyebrow">SETTINGS</p>
-    <h1 id="settings-title" class="mt-4 text-4xl font-medium tracking-[-0.04em]">{{ t('设置') }}</h1>
+    <div class="page-header">
+      <div>
+        <p class="eyebrow">SETTINGS</p>
+        <h1 id="settings-title">{{ t('设置') }}</h1>
+      </div>
+    </div>
     <dl class="settings-list">
       <div><dt>{{ t('平台') }}</dt><dd>{{ applicationInfo.platformLabel }}</dd></div>
       <div><dt>{{ t('服务器') }}</dt><dd>{{ connection.server.baseUrl }}</dd></div>
@@ -490,7 +494,7 @@ async function exportDiagnostics(): Promise<void> {
     </fieldset>
 
     <p v-if="statusMessage" class="settings-status" role="status">{{ statusMessage }}</p>
-    <div class="mt-6 flex flex-wrap gap-3">
+    <div class="settings-danger-bar">
       <Button variant="outline" @click="disconnectConfirmationOpen = true">{{ t('断开连接') }}</Button>
       <Button variant="ghost" @click="emit('forget')">{{ t('退出并忘记账号') }}</Button>
     </div>

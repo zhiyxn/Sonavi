@@ -142,6 +142,8 @@ const ENGLISH_MESSAGES: Readonly<Record<string, string>> = {
   '无法验证服务器切换结果，请重新启动 Sonavi。': 'Could not verify the server switch. Restart Sonavi.',
   '无法删除保存的凭据；当前界面未退出，请重试。': 'Could not delete the saved credentials. The current session remains active; try again.',
   '主导航': 'Main navigation',
+  '资料库': 'Library',
+  '系统': 'System',
   '在浏览器中打开 Sonavi GitHub 仓库': 'Open the Sonavi GitHub repository in a browser',
   '连接服务器': 'Connect to server',
   '音乐': 'Music',

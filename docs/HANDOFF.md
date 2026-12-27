@@ -472,3 +472,13 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
   - 前端音乐页（`src/renderer/src/components/MusicPanel.vue`）：空查询浏览改为 `useInfiniteQuery` 按 500 首拉块、每页 30 首本地切片瞬时翻页，临近块尾（剩余 ≤ 2 页）时按实际 `trackNextOffset` 自动静默预取，直到服务端返回空列表或触发重复页保护；关键词搜索保持显式提交 30 首分页。
 - 验证：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0 下 `npm run lint`、`npm run typecheck`、`npm test`（38 文件/226 项）、`npm run build`、`npm run build:renderer` 与 `cargo test`（15 项 Rust 单测 + 1 项本地 HTTP `search3` 500 首分块与 Symphonia 集成测试）全部通过；详细记录见 `docs/TEST-REPORT.md`。
 - 未验证与下一入口：真实大曲库 OpenSubsonic 服务器的 500 首分块翻页与预取体验、Electron E2E 桌面冒烟、Windows 11 x64 与 macOS arm64 实机验证（均标为未验证）；本轮未创建提交、未推送、未发布。
+
+## EchoBox 风格全站 UI 重做（2026-12-27）
+
+- 方向确认：借鉴 **EchoBox Music** 的苹果原生克制布局、排版与组件质感，保留 Sonavi 暖石色画布与琥珀色强调（浅色 / 深色双主题），全站重做前端界面，同时同步更新 `docs/DESIGN-MAP.md`。
+- 核心变更：
+  - 设计系统与基础控件：`src/renderer/src/styles/tokens.css` 精调暖石/深曜石与焦糖琥珀色板并补齐层级阴影与细边框变量；`Button`、`Input`、`Select`、`Slider`、`AlertDialog` 等项目持有 shadcn-vue 源码统一升级为精致圆角、微阴影与平滑过渡。
+  - 外壳与播放栏：`src/renderer/src/App.vue` 重构侧边栏为“资料库 / 系统”分组导航 + `@lucide/vue` 线性图标 + 温润琥珀选中态（`src/shared/localization.ts` 同步补齐中英文词条）；`src/renderer/src/components/PlayerBar.vue` 与 `src/renderer/src/styles/base.css` 重构为 84px 播放栏，居中排布 36px 圆形主播放按钮与宽敞进度条（严格居中 ≤ 1px），升级队列与同步歌词浮层排版。
+  - 全站页面：`LibraryPanel.vue`、`MusicPanel.vue`、`ArtistsPanel.vue`、`ArtistList.vue`、`FavoritesPanel.vue`、`PlaylistsPanel.vue`、`ConnectPanel.vue`、`ServerManagementPanel.vue`、`SettingsPanel.vue` 统一升级为自适应 `1240px` 画布、无重边框画廊专辑卡片、带图标悬浮吸顶搜索条、柔和分割曲目表、现代歌单卡片与原生设置分组节奏。
+- 验证：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0 下 `npm run lint`、`npm run typecheck`、`npm test`（38 文件/226 项）、`npm run build`、`npm run build:renderer` 全部通过；Electron 源码 E2E 冒烟（`node tests/e2e/electron-smoke.mjs`）一次通过并目视验收了浅色/深色/歌词/设置四张真实截图（微调后复跑了全量单测与双构建）。
+- 未验证与下一入口：在本机启动开发预览或 Tauri/Electron 打包版人工浏览真实音乐库封面墙，确认视觉与细节是否满意；Windows 11 x64 与 macOS arm64 实机渲染验收仍为**未验证**。本轮未创建提交、未推送、未发布。

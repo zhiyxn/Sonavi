@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
 import { computed, nextTick, onMounted, ref } from 'vue'
+import {
+  Disc3,
+  Heart,
+  ListMusic,
+  Mic2,
+  Music,
+  Radio,
+  Server,
+  Settings
+} from '@lucide/vue'
 import 'vue-sonner/style.css'
 import sonaviLogoUrl from './assets/sonavi-logo.png'
 import ConnectPanel from './components/ConnectPanel.vue'
@@ -380,58 +390,75 @@ async function confirmForget(): Promise<void> {
 <template>
   <main class="application-shell">
     <aside class="sidebar" :aria-label="t('主导航')">
-      <div>
-        <button
-          type="button"
-          class="brand"
-          :aria-label="t('在浏览器中打开 Sonavi GitHub 仓库')"
-          @click="openProjectHomepage"
-        >
-          <img class="brand-logo" :src="sonaviLogoUrl" alt="" aria-hidden="true" />
-          <span>Sonavi</span>
-        </button>
-        <p class="brand-caption">YOUR MUSIC. YOUR SPACE.</p>
-      </div>
+      <div class="sidebar-top">
+        <div class="sidebar-brand">
+          <button
+            type="button"
+            class="brand"
+            :aria-label="t('在浏览器中打开 Sonavi GitHub 仓库')"
+            @click="openProjectHomepage"
+          >
+            <img class="brand-logo" :src="sonaviLogoUrl" alt="" aria-hidden="true" />
+            <span class="brand-copy">
+              <span class="brand-name">Sonavi</span>
+              <span class="brand-caption">YOUR MUSIC. YOUR SPACE.</span>
+            </span>
+          </button>
+        </div>
 
-      <nav>
-        <span
-          v-if="!session.connection"
-          class="nav-item"
-          :class="{ active: !session.connection }"
-          aria-current="page"
-        >
-          {{ t('连接服务器') }}
-        </span>
-        <template v-else>
-          <button class="nav-item" :class="{ active: activeView === 'music' }" @click="navigate('music')">
-            {{ t('音乐') }}
-          </button>
-          <button class="nav-item" :class="{ active: activeView === 'albums' }" @click="navigate('albums')">
-            {{ t('专辑') }}
-          </button>
-          <button class="nav-item" :class="{ active: activeView === 'artists' }" @click="navigate('artists')">
-            {{ t('艺术家') }}
-          </button>
-          <button class="nav-item" :class="{ active: activeView === 'favorites' }" @click="navigate('favorites')">
-            {{ t('收藏') }}
-          </button>
-          <button class="nav-item" :class="{ active: activeView === 'playlists' }" @click="navigate('playlists')">
-            {{ t('歌单') }}
-          </button>
-          <button class="nav-item" :class="{ active: activeView === 'servers' || activeView === 'server-form' }" @click="navigate('servers')">
-            {{ t('服务器') }}
-          </button>
-          <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="navigate('settings')">
-            {{ t('设置') }}
-          </button>
-        </template>
-      </nav>
+        <nav class="sidebar-nav">
+          <span
+            v-if="!session.connection"
+            class="nav-item"
+            :class="{ active: !session.connection }"
+            aria-current="page"
+          >
+            <span class="nav-item-main">
+              <Radio :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('连接服务器') }}</span>
+            </span>
+          </span>
+          <template v-else>
+            <p class="nav-group-label">{{ t('资料库') }}</p>
+            <button class="nav-item" :class="{ active: activeView === 'music' }" @click="navigate('music')">
+              <Music :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('音乐') }}</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'albums' }" @click="navigate('albums')">
+              <Disc3 :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('专辑') }}</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'artists' }" @click="navigate('artists')">
+              <Mic2 :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('艺术家') }}</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'favorites' }" @click="navigate('favorites')">
+              <Heart :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('收藏') }}</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'playlists' }" @click="navigate('playlists')">
+              <ListMusic :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('歌单') }}</span>
+            </button>
+
+            <p class="nav-group-label nav-group-label-spaced">{{ t('系统') }}</p>
+            <button class="nav-item" :class="{ active: activeView === 'servers' || activeView === 'server-form' }" @click="navigate('servers')">
+              <Server :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('服务器') }}</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="navigate('settings')">
+              <Settings :size="16" class="nav-icon" aria-hidden="true" />
+              <span>{{ t('设置') }}</span>
+            </button>
+          </template>
+        </nav>
+      </div>
 
       <div class="sidebar-meta">
         <span v-if="applicationInfo" data-testid="platform-label">
           {{ applicationInfo.platformLabel }} · v{{ applicationInfo.version }}
         </span>
-        <span>{{ t('设置快捷键 {shortcut}', { shortcut: shortcutHint }) }}</span>
+        <span class="sidebar-shortcut">{{ t('设置快捷键 {shortcut}', { shortcut: shortcutHint }) }}</span>
       </div>
     </aside>
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref } from 'vue'
+import { Search } from '@lucide/vue'
 import type { ArtistSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
 import { useErrorToast } from '../lib/notifications'
@@ -127,15 +128,15 @@ async function updatePage(next: number): Promise<void> {
 
 <template>
   <section class="artists-page min-h-full" aria-labelledby="artists-title">
-    <div class="artists-page-header mb-8 flex items-end justify-between gap-4">
+    <div class="artists-page-header">
       <div class="min-w-0">
         <p class="eyebrow">ARTISTS</p>
-        <h1 id="artists-title" class="mt-4 truncate text-4xl font-medium tracking-[-0.04em]">
+        <h1 id="artists-title" class="truncate">
           {{ selectedArtistId ? (artistQuery.data.value?.name ?? t('艺术家详情')) : t('艺术家') }}
         </h1>
-        <p class="mt-2 text-sm text-sonavi-muted">{{ t('按服务器分页浏览') }}</p>
+        <p class="page-subtitle">{{ t('按服务器分页浏览') }}</p>
       </div>
-      <div class="flex gap-2">
+      <div class="page-actions">
         <Button
           variant="outline"
           :disabled="selectedArtistId ? artistQuery.isFetching.value : artistsQuery.isFetching.value"
@@ -174,7 +175,8 @@ async function updatePage(next: number): Promise<void> {
       role="search"
       @submit.prevent="submitSearch"
     >
-      <label class="search-field">
+      <label class="search-field has-icon">
+        <Search :size="16" class="search-field-icon" aria-hidden="true" />
         <span class="sr-only">{{ t('搜索艺术家') }}</span>
         <Input
           v-model="input"
@@ -189,32 +191,41 @@ async function updatePage(next: number): Promise<void> {
     </form>
 
     <template v-if="selectedArtistId">
-      <p v-if="artistQuery.isPending.value" role="status">{{ t('正在读取艺术家…') }}</p>
+      <p v-if="artistQuery.isPending.value" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取艺术家…') }}</p>
       <div
         v-else-if="artistQuery.isError.value"
-        class="rounded-2xl border border-sonavi-border bg-sonavi-raised p-6"
+        class="state-card"
         role="alert"
       >
         <p>{{ t(artistQuery.error.value?.message ?? '艺术家加载失败。') }}</p>
         <Button class="mt-4" size="sm" @click="artistQuery.refetch()">{{ t('重试') }}</Button>
       </div>
       <div v-else-if="artistQuery.data.value">
-        <div class="mb-8 flex items-center gap-5">
+        <div class="mb-7 flex items-center gap-5 rounded-[var(--sonavi-card-radius)] border border-[var(--sonavi-border)] bg-[var(--sonavi-raised)] p-5 shadow-[var(--sonavi-shadow-xs)]">
           <img
             v-if="artistQuery.data.value.coverUrl"
             :src="artistQuery.data.value.coverUrl"
             :alt="t('{name} 封面', { name: artistQuery.data.value.name })"
-            class="h-28 w-28 rounded-full bg-sonavi-border object-cover"
+            class="h-24 w-24 rounded-full border border-[var(--sonavi-border-subtle)] bg-[var(--sonavi-subtle)] object-cover shadow-[var(--sonavi-shadow-cover)]"
           />
-          <div v-else class="h-28 w-28 rounded-full bg-sonavi-border" aria-hidden="true" />
-          <p class="text-sm text-sonavi-muted">
-            {{ t('{count} 张专辑', { count: artistQuery.data.value.albumCount }) }}
-          </p>
+          <div
+            v-else
+            class="grid h-24 w-24 place-items-center rounded-full bg-[var(--sonavi-accent-subtle)] text-2xl font-semibold text-[var(--sonavi-accent)]"
+            aria-hidden="true"
+          >
+            {{ artistQuery.data.value.name.trim().slice(0, 1).toLocaleUpperCase() || '·' }}
+          </div>
+          <div class="min-w-0">
+            <p class="text-lg font-semibold tracking-[-0.02em]">{{ artistQuery.data.value.name }}</p>
+            <p class="mt-1 text-sm text-sonavi-muted">
+              {{ t('{count} 张专辑', { count: artistQuery.data.value.albumCount }) }}
+            </p>
+          </div>
         </div>
-        <p v-if="artistQuery.data.value.albums.length === 0" class="text-sonavi-muted">
+        <p v-if="artistQuery.data.value.albums.length === 0" class="text-sm text-sonavi-muted">
           {{ t('该艺术家暂无专辑。') }}
         </p>
-        <div v-else class="grid grid-cols-2 gap-5 md:grid-cols-3 xl:grid-cols-4">
+        <div v-else class="album-grid">
           <button
             v-for="album in artistQuery.data.value.albums"
             :key="album.id"
@@ -222,14 +233,16 @@ async function updatePage(next: number): Promise<void> {
             class="album-card"
             @click="emit('openAlbum', album.id)"
           >
-            <DeferredCoverImage
-              v-if="album.coverUrl"
-              :src="album.coverUrl"
-              :alt="t('{name} 封面', { name: album.name })"
-              image-class="album-cover-image"
-              placeholder-class="album-cover-placeholder"
-            />
-            <span v-else class="album-cover-placeholder" aria-hidden="true" />
+            <span class="album-card-art">
+              <DeferredCoverImage
+                v-if="album.coverUrl"
+                :src="album.coverUrl"
+                :alt="t('{name} 封面', { name: album.name })"
+                image-class="album-cover-image"
+                placeholder-class="album-cover-placeholder"
+              />
+              <span v-else class="album-cover-placeholder" aria-hidden="true" />
+            </span>
             <strong>{{ album.name }}</strong>
             <small class="album-card-meta">
               <span class="album-card-meta-name">{{ album.year ?? t('年份未知') }}</span>
@@ -241,16 +254,16 @@ async function updatePage(next: number): Promise<void> {
     </template>
 
     <template v-else>
-      <p v-if="artistsQuery.isPending.value" role="status">{{ t('正在读取艺术家列表…') }}</p>
+      <p v-if="artistsQuery.isPending.value" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取艺术家列表…') }}</p>
       <div
         v-else-if="artistsQuery.isError.value"
-        class="rounded-2xl border border-sonavi-border bg-sonavi-raised p-6"
+        class="state-card"
         role="alert"
       >
         <p>{{ t(artistsQuery.error.value?.message ?? '艺术家列表加载失败。') }}</p>
         <Button class="mt-4" size="sm" @click="artistsQuery.refetch()">{{ t('重试') }}</Button>
       </div>
-      <p v-else-if="artists.length === 0" class="text-sonavi-muted">
+      <p v-else-if="artists.length === 0" class="text-sm text-sonavi-muted">
         {{ submittedQuery ? t('没有找到“{query}”的艺术家。', { query: submittedQuery }) : t('音乐库中暂无艺术家。') }}
       </p>
       <ArtistList

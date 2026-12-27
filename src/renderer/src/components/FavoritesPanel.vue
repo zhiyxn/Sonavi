@@ -60,27 +60,29 @@ function appendTrack(track: TrackSummary): void {
 
 <template>
   <section class="min-h-full" aria-labelledby="favorites-title">
-    <div class="flex items-end justify-between gap-4">
+    <div class="page-header">
       <div>
         <p class="eyebrow">FAVORITES</p>
-        <h1 id="favorites-title" class="mt-4 text-4xl font-medium tracking-[-0.04em]">{{ t('收藏') }}</h1>
-        <p class="mt-2 text-sm text-sonavi-muted">{{ t('与服务器账号实时同步，不在本机伪造收藏状态') }}</p>
+        <h1 id="favorites-title">{{ t('收藏') }}</h1>
+        <p class="page-subtitle">{{ t('与服务器账号实时同步，不在本机伪造收藏状态') }}</p>
       </div>
-      <Button
-        variant="outline"
-        :disabled="starredQuery.isFetching.value"
-        @click="starredQuery.refetch()"
-      >
-        {{ t(starredQuery.isFetching.value ? '正在刷新…' : '刷新') }}
-      </Button>
+      <div class="page-actions">
+        <Button
+          variant="outline"
+          :disabled="starredQuery.isFetching.value"
+          @click="starredQuery.refetch()"
+        >
+          {{ t(starredQuery.isFetching.value ? '正在刷新…' : '刷新') }}
+        </Button>
+      </div>
     </div>
 
-    <p v-if="starredQuery.isPending.value" class="mt-8" role="status">{{ t('正在读取收藏…') }}</p>
+    <p v-if="starredQuery.isPending.value" class="mt-6 text-sm text-sonavi-muted" role="status">{{ t('正在读取收藏…') }}</p>
     <div v-else-if="starredQuery.isError.value" class="state-card" role="alert">
       <p>{{ t(starredQuery.error.value?.message ?? '收藏加载失败。') }}</p>
       <Button class="mt-4" size="sm" @click="starredQuery.refetch()">{{ t('重试') }}</Button>
     </div>
-    <p v-else-if="!hasItems" class="mt-8 text-sonavi-muted">{{ t('还没有收藏的艺术家、专辑或歌曲。') }}</p>
+    <p v-else-if="!hasItems" class="mt-6 text-sm text-sonavi-muted">{{ t('还没有收藏的艺术家、专辑或歌曲。') }}</p>
 
     <div v-if="hasItems" class="collection-sections">
       <section v-if="starredQuery.data.value?.artists.length" aria-labelledby="favorite-artists">
@@ -138,7 +140,7 @@ function appendTrack(track: TrackSummary): void {
               <strong>{{ track.title }}</strong>
               <small>{{ track.artist }} · {{ track.album }}</small>
             </span>
-            <span class="flex gap-2">
+            <span class="track-row-actions">
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -148,7 +150,7 @@ function appendTrack(track: TrackSummary): void {
                 @click="toggleStarred('track', track.id, false)"
               >
                 <Heart
-                  :size="17"
+                  :size="16"
                   fill="currentColor"
                   class="text-[var(--sonavi-accent)]"
                   aria-hidden="true"

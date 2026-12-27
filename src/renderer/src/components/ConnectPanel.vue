@@ -311,11 +311,12 @@ onMounted(() => {
 .saved-connections {
   display: grid;
   gap: var(--sonavi-space-3);
-  margin: var(--sonavi-space-6) 0;
-  padding: var(--sonavi-space-4);
+  margin: var(--sonavi-space-6) 0 0;
+  padding: 16px 18px;
   border: 1px solid var(--sonavi-border);
   border-radius: var(--sonavi-card-radius);
-  background: var(--sonavi-subtle);
+  background: var(--sonavi-raised);
+  box-shadow: var(--sonavi-shadow-xs);
 }
 
 .saved-connections-heading,
@@ -333,14 +334,15 @@ onMounted(() => {
 }
 
 .saved-connections-heading h2 {
-  font-size: 1rem;
+  margin: 0;
+  font-size: 0.92rem;
   font-weight: 650;
 }
 
 .saved-connections-heading span,
 .saved-connection-copy span {
   color: var(--sonavi-text-secondary);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
 }
 
 .saved-connections-list {
@@ -352,19 +354,22 @@ onMounted(() => {
 }
 
 .saved-connections-list li {
-  padding: var(--sonavi-space-3);
-  border: 1px solid var(--sonavi-border);
+  padding: 10px 12px;
+  border: 1px solid var(--sonavi-border-subtle);
   border-radius: var(--sonavi-control-radius);
-  background: var(--sonavi-raised);
+  background: var(--sonavi-surface);
 }
 
 .saved-connection-copy {
   display: grid;
   min-width: 0;
+  gap: 2px;
 }
 
 .saved-connection-copy strong {
   overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

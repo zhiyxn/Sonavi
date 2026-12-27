@@ -244,101 +244,109 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
       </div>
     </div>
     <div class="player-controls">
-      <Button
-        variant="ghost"
-        size="icon"
-        :class="{ 'control-active': player.playbackOrder === 'shuffle' }"
-        :aria-label="t(player.playbackOrder === 'shuffle' ? '关闭随机播放' : '开启随机播放')"
-        :aria-pressed="player.playbackOrder === 'shuffle'"
-        @click="player.togglePlaybackOrder"
-      >
-        <Shuffle :size="17" aria-hidden="true" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        :disabled="!player.canGoPrevious"
-        :aria-label="t('上一首')"
-        @click="player.previous"
-      >
-        <SkipBack :size="18" aria-hidden="true" />
-      </Button>
-      <Button
-        class="transport-primary"
-        size="icon"
-        :disabled="!player.track"
-        :aria-label="t(player.isPlaying ? '暂停' : '继续播放')"
-        @click="player.toggle"
-      >
-        <Pause v-if="player.isPlaying" :size="18" aria-hidden="true" />
-        <Play v-else :size="18" aria-hidden="true" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        :disabled="!player.canGoNext"
-        :aria-label="t('下一首')"
-        @click="player.next"
-      >
-        <SkipForward :size="18" aria-hidden="true" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        :class="{ 'control-active': player.repeatMode !== 'off' }"
-        :aria-label="t('{mode}，点击切换循环模式', { mode: repeatLabel })"
-        @click="player.cycleRepeatMode"
-      >
-        <Repeat1 v-if="player.repeatMode === 'one'" :size="17" aria-hidden="true" />
-        <Repeat v-else :size="17" aria-hidden="true" />
-      </Button>
-      <span>{{ formatTime(player.currentTime) }}</span>
-      <Slider
-        class="player-progress-slider"
-        :aria-label="t('播放进度')"
-        :min="0"
-        :max="Math.max(player.duration, 1)"
-        :step="0.1"
-        :model-value="progressModelValue"
-        :disabled="!player.track || !player.canSeek"
-        :title="player.track && !player.canSeek ? t('当前播放策略无法安全跳转；可在设置中选择原始模式，或使用支持 transcodeOffset 的服务器。') : undefined"
-        @update:model-value="onSeekPreview"
-        @value-commit="onSeek"
-      />
-      <span>{{ formatTime(player.duration) }}</span>
+      <div class="player-transport">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :class="{ 'control-active': player.playbackOrder === 'shuffle' }"
+          :aria-label="t(player.playbackOrder === 'shuffle' ? '关闭随机播放' : '开启随机播放')"
+          :aria-pressed="player.playbackOrder === 'shuffle'"
+          @click="player.togglePlaybackOrder"
+        >
+          <Shuffle :size="15" aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :disabled="!player.canGoPrevious"
+          :aria-label="t('上一首')"
+          @click="player.previous"
+        >
+          <SkipBack :size="17" aria-hidden="true" />
+        </Button>
+        <Button
+          class="transport-primary"
+          size="icon"
+          :disabled="!player.track"
+          :aria-label="t(player.isPlaying ? '暂停' : '继续播放')"
+          @click="player.toggle"
+        >
+          <Pause v-if="player.isPlaying" :size="17" aria-hidden="true" />
+          <Play v-else :size="17" class="translate-x-[1px]" aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :disabled="!player.canGoNext"
+          :aria-label="t('下一首')"
+          @click="player.next"
+        >
+          <SkipForward :size="17" aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :class="{ 'control-active': player.repeatMode !== 'off' }"
+          :aria-label="t('{mode}，点击切换循环模式', { mode: repeatLabel })"
+          @click="player.cycleRepeatMode"
+        >
+          <Repeat1 v-if="player.repeatMode === 'one'" :size="15" aria-hidden="true" />
+          <Repeat v-else :size="15" aria-hidden="true" />
+        </Button>
+      </div>
+      <div class="player-timeline">
+        <span class="player-time">{{ formatTime(player.currentTime) }}</span>
+        <Slider
+          class="player-progress-slider"
+          :aria-label="t('播放进度')"
+          :min="0"
+          :max="Math.max(player.duration, 1)"
+          :step="0.1"
+          :model-value="progressModelValue"
+          :disabled="!player.track || !player.canSeek"
+          :title="player.track && !player.canSeek ? t('当前播放策略无法安全跳转；可在设置中选择原始模式，或使用支持 transcodeOffset 的服务器。') : undefined"
+          @update:model-value="onSeekPreview"
+          @value-commit="onSeek"
+        />
+        <span class="player-time">{{ formatTime(player.duration) }}</span>
+      </div>
     </div>
     <div class="player-utilities">
-      <Volume2 :size="17" aria-hidden="true" />
-      <Slider
-        class="player-volume-slider"
-        :aria-label="t('音量')"
-        :min="0"
-        :max="1"
-        :step="0.01"
-        :model-value="[player.volume]"
-        @update:model-value="onVolume"
-      />
-      <span class="phase-pill" role="status">{{ t(stateLabels[player.state]) }}</span>
+      <div class="player-volume-group">
+        <Volume2 :size="15" class="player-volume-icon" aria-hidden="true" />
+        <Slider
+          class="player-volume-slider"
+          :aria-label="t('音量')"
+          :min="0"
+          :max="1"
+          :step="0.01"
+          :model-value="[player.volume]"
+          @update:model-value="onVolume"
+        />
+      </div>
+      <span class="phase-pill" :data-phase="player.state" role="status">{{ t(stateLabels[player.state]) }}</span>
       <Button
         variant="ghost"
-        size="icon"
+        size="icon-sm"
+        :class="{ 'control-active': lyricsOpen }"
         :aria-label="t('歌词')"
         :disabled="!player.track"
         :aria-expanded="lyricsOpen"
         aria-controls="player-lyrics"
         @click="toggleLyrics"
       >
-        <Captions :size="19" aria-hidden="true" />
+        <Captions :size="17" aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
-        size="icon"
+        size="icon-sm"
+        :class="{ 'control-active': queueOpen }"
         :aria-label="t('播放队列')"
         :aria-expanded="queueOpen"
         aria-controls="player-queue"
         @click="toggleQueue"
       >
-        <ListMusic :size="19" aria-hidden="true" />
+        <ListMusic :size="17" aria-hidden="true" />
       </Button>
     </div>
   </footer>

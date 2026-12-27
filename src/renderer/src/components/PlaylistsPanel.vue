@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
+import { ListMusic } from '@lucide/vue'
 import { showErrorToast, useErrorToast } from '../lib/notifications'
 import {
   createPlaylist,
@@ -228,32 +229,38 @@ function refreshCurrentView(): void {
           <Label for="new-playlist-name">{{ t('新歌单名称') }}</Label>
           <Input id="new-playlist-name" v-model="newName" maxlength="200" :placeholder="t('例如：夜间聆听')" />
         </div>
-        <div class="remember-row">
-          <Checkbox
-            id="include-current-queue"
-            v-model="includeQueue"
-            :disabled="player.queue.length === 0"
-          />
-          <Label for="include-current-queue">
-            {{ t('包含当前队列（{count} 首，重复歌曲会保留）', { count: player.queue.length }) }}
-          </Label>
+        <div class="playlist-create-footer">
+          <div class="remember-row">
+            <Checkbox
+              id="include-current-queue"
+              v-model="includeQueue"
+              :disabled="player.queue.length === 0"
+            />
+            <Label for="include-current-queue">
+              {{ t('包含当前队列（{count} 首，重复歌曲会保留）', { count: player.queue.length }) }}
+            </Label>
+          </div>
+          <Button type="submit" :disabled="busy || !newName.trim()">{{ t('创建歌单') }}</Button>
         </div>
-        <Button type="submit" :disabled="busy || !newName.trim()">{{ t('创建歌单') }}</Button>
       </form>
 
-      <p v-if="playlistsQuery.isPending.value" class="mt-8" role="status">{{ t('正在读取歌单…') }}</p>
+      <p v-if="playlistsQuery.isPending.value" class="mt-6 text-sm text-sonavi-muted" role="status">{{ t('正在读取歌单…') }}</p>
       <div v-else-if="playlistsQuery.isError.value" class="state-card" role="alert">
         <p>{{ t(playlistsQuery.error.value?.message ?? '歌单加载失败。') }}</p>
         <Button class="mt-4" size="sm" @click="playlistsQuery.refetch()">{{ t('重试') }}</Button>
       </div>
-      <p v-else-if="playlistsQuery.data.value?.length === 0" class="mt-8 text-sonavi-muted">{{ t('服务器中暂无歌单。') }}</p>
+      <p v-else-if="playlistsQuery.data.value?.length === 0" class="mt-6 text-sm text-sonavi-muted">{{ t('服务器中暂无歌单。') }}</p>
       <div v-else class="playlist-grid">
         <button
           v-for="playlist in playlistsQuery.data.value"
           :key="playlist.id"
           type="button"
+          class="playlist-card"
           @click="selectedPlaylistId = playlist.id"
         >
+          <span class="playlist-card-icon" aria-hidden="true">
+            <ListMusic :size="18" />
+          </span>
           <strong>{{ playlist.name }}</strong>
           <span>{{ t('{count} 首 · {visibility}', { count: playlist.songCount, visibility: t(playlist.public ? '公开' : '私有') }) }}</span>
           <small>{{ playlist.owner || t('当前账号') }}</small>
