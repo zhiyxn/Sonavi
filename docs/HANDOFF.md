@@ -591,3 +591,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 已完成：`BoundedRangeStream` 可清除 `read_failure` 与定长 `206` 子区间续读、`initial_seek_secs` 失败归零与诊断分类、非跳转续播保留 `scrobble.seeked`、`duration == 0` 保留探测时长、`Loading` 态 `toggle()` 同步、单条损坏密文可覆盖修复与删除索引失败回滚密文、封面诊断 `without_url()`、更新检查 `Content-Type` 大小写无关、11 条 `en-US` 翻译补全，以及移除 `.github/workflows/ci.yml` 的 `push.branches: [main]` 触发。
 - 验证：Node v22.19.0 下 `lint` / `typecheck` / 20 文件 111 项前端单测 / `build`，以及 Rust `cargo check --release`、41 项单测与 2 项集成测试全部通过；详见 `docs/TEST-REPORT.md`。
 - 状态与下一入口：改动保留在当前本地 `main` 工作区，**尚未提交或推送**；Windows 11 x64 与 macOS arm64 仍标为**未验证**。确认改动后可由用户决定提交并推送 `main`（推送 `main` 将不再触发 CI，如需三平台验证可手动触发 `workflow_dispatch` 或推送 `build-*` 标签）。
+
+## `v0.2.0` 发布（2026-12-27）
+
+- 按用户明确指定将版本推进至 `0.2.0`，同步更新 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 并新增 `docs/RELEASE-NOTES-v0.2.0.md`（保留未签名/未公证安全说明与诚实的未验证项说明）。
+- 本地已通过 `validate-tag v0.2.0`、前端 `lint`/`typecheck`/111 项单测/`build`，以及 Rust `cargo check --release` 与 41 项单测 + 2 项集成测试。
+- 提交并推送 `main` 与标签 `v0.2.0` 以触发 `Sonavi Tauri Release` 三平台门禁与发布；Windows 11 x64、macOS arm64 实机与正式签名/公证仍标为**未验证**。

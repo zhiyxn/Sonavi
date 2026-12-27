@@ -1175,3 +1175,12 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `cargo check --manifest-path src-tauri/Cargo.toml --locked --offline --release` 通过。
   - `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`（41 项 Rust 单元测试 + 2 项集成测试，含 7 项新增回归）全部通过。
 - **未验证**：Windows 11 x64（含 MSVC 编译与 `windows.rs` 锁屏/休眠）、macOS arm64、真实 Navidrome 服务与实机听音。
+
+## `v0.2.0` 发布准备验证（2026-12-27）
+
+- 变更范围：同步版本号至 `0.2.0`（`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`），并新增 `docs/RELEASE-NOTES-v0.2.0.md`。
+- 本地验证（macOS Intel x64 / NVM Node.js v22.19.0）：
+  - `node scripts/tauri-bundle.mjs validate-tag v0.2.0`：通过，三处版本一致。
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 111 项）、`npm run build`：全部通过。
+  - `cargo check --manifest-path src-tauri/Cargo.toml --locked --offline --release` 与 `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`（41 项单元测试 + 2 项集成测试）：全部通过。
+- **未验证**：三平台 GitHub Actions Release 打包结果（待推标签触发）、Windows 11 x64 与 macOS arm64 实机安装/听音/锁屏休眠，以及正式代码签名与公证。

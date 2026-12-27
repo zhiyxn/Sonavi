@@ -3898,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "sonavi"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
