@@ -173,6 +173,7 @@ struct SubsonicResponse {
     music_folders: Option<SubsonicMusicFolders>,
     album_list2: Option<SubsonicAlbumList2>,
     album: Option<SubsonicAlbumDetail>,
+    song: Option<SubsonicTrack>,
     artists: Option<SubsonicArtists>,
     artist: Option<SubsonicArtistDetail>,
     search_result3: Option<SubsonicSearchResult3>,
@@ -457,6 +458,23 @@ pub struct Search3Params {
     pub track_count: u32,
 }
 
+fn non_empty_cover_art(raw: Option<StringOrNumber>) -> Option<String> {
+    raw.map(StringOrNumber::into_string)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn non_empty_cover_art_ref(raw: Option<&StringOrNumber>) -> Option<String> {
+    raw.map(|c| match c {
+        StringOrNumber::Str(s) => s.clone(),
+        StringOrNumber::Int(n) => n.to_string(),
+        StringOrNumber::Uint(n) => n.to_string(),
+        StringOrNumber::Float(f) => f.to_string(),
+    })
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
+}
+
 fn map_album(raw: SubsonicAlbum) -> RawAlbum {
     RawAlbum {
         id: raw.id.into_string(),
@@ -465,7 +483,7 @@ fn map_album(raw: SubsonicAlbum) -> RawAlbum {
         year: raw.year,
         song_count: raw.song_count.unwrap_or(0),
         duration: raw.duration.unwrap_or(0.0).max(0.0),
-        cover_art_id: raw.cover_art.map(StringOrNumber::into_string),
+        cover_art_id: non_empty_cover_art(raw.cover_art),
         starred: raw.starred.is_some(),
     }
 }
@@ -480,7 +498,7 @@ fn map_track(raw: SubsonicTrack) -> RawTrack {
         track: raw.track.filter(|&v| v > 0),
         disc: raw.disc_number.filter(|&v| v > 0),
         content_type: raw.content_type,
-        cover_art_id: raw.cover_art.map(StringOrNumber::into_string),
+        cover_art_id: non_empty_cover_art(raw.cover_art),
         starred: raw.starred.is_some(),
     }
 }
@@ -490,7 +508,7 @@ fn map_artist(raw: SubsonicArtist) -> RawArtist {
         id: raw.id.into_string(),
         name: raw.name,
         album_count: raw.album_count.unwrap_or(0),
-        cover_art_id: raw.cover_art.map(StringOrNumber::into_string),
+        cover_art_id: non_empty_cover_art(raw.cover_art),
         starred: raw.starred.is_some(),
     }
 }
@@ -1137,11 +1155,40 @@ impl OpenSubsonicClient {
                 year: album.year,
                 song_count: album.song_count.unwrap_or(0),
                 duration: album.duration.unwrap_or(0.0).max(0.0),
-                cover_art_id: album.cover_art.map(StringOrNumber::into_string),
+                cover_art_id: non_empty_cover_art(album.cover_art),
                 starred: album.starred.is_some(),
             },
             tracks: album.song.into_iter().map(map_track).collect(),
         })
+    }
+
+    pub async fn get_song(
+        client: &Client,
+        diagnostics: &NetworkDiagnosticRecorder,
+        proxy_mode: ProxyMode,
+        base_url: &str,
+        username: &str,
+        password: &str,
+        song_id: &str,
+    ) -> Result<RawTrack, ConnectionFailure> {
+        let resp = Self::request(
+            client,
+            diagnostics,
+            proxy_mode,
+            "getSong",
+            base_url,
+            username,
+            password,
+            &[("id", song_id.to_string())],
+            None,
+            None,
+            None,
+        )
+        .await?;
+        let song = resp.song.ok_or_else(|| {
+            ConnectionFailure::new("invalid-response", "服务器未返回歌曲详情。", false)
+        })?;
+        Ok(map_track(song))
     }
 
     pub async fn get_artists(
@@ -1211,7 +1258,7 @@ impl OpenSubsonicClient {
                 id: artist.id.into_string(),
                 name: artist.name,
                 album_count: artist.album_count.unwrap_or(0),
-                cover_art_id: artist.cover_art.map(StringOrNumber::into_string),
+                cover_art_id: non_empty_cover_art(artist.cover_art),
                 starred: artist.starred.is_some(),
             },
             albums: artist.album.into_iter().map(map_album).collect(),
@@ -1295,12 +1342,7 @@ impl OpenSubsonicClient {
                     },
                     name: a.name.clone(),
                     album_count: a.album_count.unwrap_or(0),
-                    cover_art_id: a.cover_art.as_ref().map(|c| match c {
-                        StringOrNumber::Str(s) => s.clone(),
-                        StringOrNumber::Int(n) => n.to_string(),
-                        StringOrNumber::Uint(n) => n.to_string(),
-                        StringOrNumber::Float(f) => f.to_string(),
-                    }),
+                    cover_art_id: non_empty_cover_art_ref(a.cover_art.as_ref()),
                     starred: a.starred.is_some(),
                 }).collect())
                 .unwrap_or_default(),
@@ -1318,12 +1360,7 @@ impl OpenSubsonicClient {
                     year: a.year,
                     song_count: a.song_count.unwrap_or(0),
                     duration: a.duration.unwrap_or(0.0).max(0.0),
-                    cover_art_id: a.cover_art.as_ref().map(|c| match c {
-                        StringOrNumber::Str(s) => s.clone(),
-                        StringOrNumber::Int(n) => n.to_string(),
-                        StringOrNumber::Uint(n) => n.to_string(),
-                        StringOrNumber::Float(f) => f.to_string(),
-                    }),
+                    cover_art_id: non_empty_cover_art_ref(a.cover_art.as_ref()),
                     starred: a.starred.is_some(),
                 }).collect())
                 .unwrap_or_default(),

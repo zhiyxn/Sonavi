@@ -59,6 +59,7 @@ struct EngineInner {
     shuffle_order: Vec<String>,
     playback_history: Vec<String>,
     auto_recovery_attempted: HashSet<String>,
+    cover_lookup_attempted: HashSet<String>,
     active_control: Option<Arc<PlaybackControl>>,
     active_fallback_url: Option<String>,
     scrobble: ScrobbleTracker,
@@ -83,6 +84,7 @@ impl Default for EngineInner {
             shuffle_order: Vec::new(),
             playback_history: Vec::new(),
             auto_recovery_attempted: HashSet::new(),
+            cover_lookup_attempted: HashSet::new(),
             active_control: None,
             active_fallback_url: None,
             scrobble: ScrobbleTracker::default(),
@@ -228,8 +230,8 @@ impl NativeAudioEngine {
         }
     }
 
-    fn queue_entry(&self, track: TrackSummary, scope: &PlaybackScope) -> QueueEntry {
-        let cover_art_id = track
+    fn queue_entry(&self, mut track: TrackSummary, scope: &PlaybackScope) -> QueueEntry {
+        let mut cover_art_id = track
             .cover_url
             .as_deref()
             .and_then(|url| self.media_handles.resolve(url))
@@ -237,9 +239,25 @@ impl NativeAudioEngine {
                 MediaHandle::Cover {
                     session_id,
                     resource_id,
-                } if session_id == scope.session_id => Some(resource_id),
+                } if session_id == scope.session_id && !resource_id.trim().is_empty() => {
+                    Some(resource_id)
+                }
                 _ => None,
             });
+        // If the UI clicked a track cached prior to a sleep/lock handle rotation on the same
+        // active session, re-mint a fresh current-epoch cover URL so PlayerBar doesn't 404.
+        if cover_art_id.is_none() && self.connection.get_session(&scope.session_id).is_some() {
+            if let Some(renewed_id) = track.cover_url.as_deref().and_then(|url| {
+                self.media_handles
+                    .resolve_cover_for_renewal(url, &scope.session_id)
+            }) {
+                track.cover_url = Some(self.media_handles.create(MediaHandle::Cover {
+                    session_id: scope.session_id.clone(),
+                    resource_id: renewed_id.clone(),
+                }));
+                cover_art_id = Some(renewed_id);
+            }
+        }
         QueueEntry {
             queue_entry_id: Uuid::new_v4().to_string(),
             track_id: track.id.clone(),
@@ -318,6 +336,7 @@ impl NativeAudioEngine {
                 self.network_policy.get_proxy_mode(),
             );
             g.auto_recovery_attempted.clear();
+            g.cover_lookup_attempted.clear();
             g.queue = tracks
                 .into_iter()
                 .map(|track| self.queue_entry(track, &scope))
@@ -575,6 +594,7 @@ impl NativeAudioEngine {
         g.shuffle_order.clear();
         g.playback_history.clear();
         g.auto_recovery_attempted.clear();
+        g.cover_lookup_attempted.clear();
         g.state = AudioEngineState::Idle;
         g.current_time = 0.0;
         g.duration = 0.0;
@@ -937,7 +957,28 @@ impl NativeAudioEngine {
             };
         }
         g.scrobble.previous_state = None;
+        let should_backfill_cover = entry.cover_art_id.is_none()
+            && entry.track.cover_url.is_none()
+            && g.cover_lookup_attempted.insert(entry.track_id.clone());
         self.persist_queue_snapshot(&g);
+
+        let rt_handle = self
+            .rt_handle
+            .clone()
+            .or_else(|| Handle::try_current().ok());
+        let connected = self.connection.get_session(&entry.scope.session_id);
+
+        if should_backfill_cover {
+            if let Some(ref rt) = rt_handle {
+                if connected.is_some() {
+                    self.spawn_cover_backfill(
+                        rt,
+                        entry.scope.session_id.clone(),
+                        entry.track_id.clone(),
+                    );
+                }
+            }
+        }
 
         // A restored or paused entry must not open a stream until resumed.
         if !autoplay {
@@ -947,11 +988,6 @@ impl NativeAudioEngine {
             self.emit_snapshot(&snap);
             return;
         }
-        let rt_handle = self
-            .rt_handle
-            .clone()
-            .or_else(|| Handle::try_current().ok());
-        let connected = self.connection.get_session(&entry.scope.session_id);
         let (Some(rt_handle), Some(connected)) = (rt_handle, connected) else {
             g.state = AudioEngineState::Error;
             g.error_message = "音频运行时或会话不可用，请重新连接服务器。".into();
@@ -1347,6 +1383,69 @@ impl NativeAudioEngine {
         g.scrobble.previous_state = Some(g.state);
         g.scrobble.previous_time = g.current_time;
         action
+    }
+
+    fn spawn_cover_backfill(
+        self: &Arc<Self>,
+        rt: &Handle,
+        session_id: String,
+        track_id: String,
+    ) {
+        let Some(connected) = self.connection.get_session(&session_id) else {
+            return;
+        };
+        let client = self.network_policy.http_client();
+        let proxy_mode = self.network_policy.get_proxy_mode();
+        let diagnostics = self.diagnostics.clone();
+        let engine_weak = Arc::downgrade(self);
+        rt.spawn(async move {
+            let Ok(raw_track) = OpenSubsonicClient::get_song(
+                &client,
+                &diagnostics,
+                proxy_mode,
+                &connected.credential.server_url,
+                &connected.credential.username,
+                &connected.credential.password,
+                &track_id,
+            )
+            .await
+            else {
+                return;
+            };
+            let Some(cover_art_id) = raw_track.cover_art_id else {
+                return;
+            };
+            let Some(engine) = engine_weak.upgrade() else {
+                return;
+            };
+            if engine.connection.get_session(&session_id).is_none() {
+                return;
+            }
+            let cover_url = engine.media_handles.create(MediaHandle::Cover {
+                session_id: session_id.clone(),
+                resource_id: cover_art_id.clone(),
+            });
+            let snap = {
+                let mut g = engine.inner.lock();
+                let mut changed = false;
+                for entry in g.queue.iter_mut() {
+                    if entry.scope.session_id == session_id
+                        && entry.track_id == track_id
+                        && entry.cover_art_id.is_none()
+                    {
+                        entry.cover_art_id = Some(cover_art_id.clone());
+                        entry.track.cover_url = Some(cover_url.clone());
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return;
+                }
+                engine.persist_queue_snapshot(&g);
+                Self::build_snapshot(&g)
+            };
+            engine.emit_snapshot(&snap);
+        });
     }
 
     fn spawn_scrobble(

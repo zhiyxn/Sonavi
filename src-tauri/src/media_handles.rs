@@ -172,7 +172,7 @@ impl MediaHandleRegistry {
         url
     }
 
-    pub fn resolve(&self, raw_url: &str) -> Option<MediaHandle> {
+    fn decrypt_payload(&self, raw_url: &str) -> Option<(EncryptedPayload, u64)> {
         let parsed = Url::parse(raw_url).ok()?;
         if parsed.query().is_some() || parsed.fragment().is_some() {
             return None;
@@ -203,11 +203,38 @@ impl MediaHandleRegistry {
         let cipher = Aes256Gcm::new_from_slice(&guard.key).ok()?;
         let plaintext = cipher.decrypt(Nonce::from_slice(iv), ct).ok()?;
         let payload: EncryptedPayload = serde_json::from_slice(&plaintext).ok()?;
-        let current_epoch = *guard.session_epochs.get(payload.handle.session_id()).unwrap_or(&0);
+        let current_epoch = *guard
+            .session_epochs
+            .get(payload.handle.session_id())
+            .unwrap_or(&0);
+        Some((payload, current_epoch))
+    }
+
+    pub fn resolve(&self, raw_url: &str) -> Option<MediaHandle> {
+        let (payload, current_epoch) = self.decrypt_payload(raw_url)?;
         if payload.epoch != current_epoch {
             return None;
         }
         Some(payload.handle)
+    }
+
+    /// Resolves a cover handle belonging to `expected_session_id` even if its epoch was rotated
+    /// during sleep/lock resume, so the native audio engine can re-mint a current-epoch cover URL
+    /// for an active session without weakening `resolve()` for external media fetches.
+    pub fn resolve_cover_for_renewal(&self, raw_url: &str, expected_session_id: &str) -> Option<String> {
+        let (payload, current_epoch) = self.decrypt_payload(raw_url)?;
+        if payload.epoch > current_epoch {
+            return None;
+        }
+        match payload.handle {
+            MediaHandle::Cover {
+                session_id,
+                resource_id,
+            } if session_id == expected_session_id && !resource_id.trim().is_empty() => {
+                Some(resource_id)
+            }
+            _ => None,
+        }
     }
 
     pub fn revoke_session(&self, session_id: &str) {
@@ -263,5 +290,10 @@ mod tests {
 
         registry.revoke_session("sess-1");
         assert!(registry.resolve(&url).is_none());
+        assert_eq!(
+            registry.resolve_cover_for_renewal(&url, "sess-1").as_deref(),
+            Some("cover-42")
+        );
+        assert!(registry.resolve_cover_for_renewal(&url, "sess-2").is_none());
     }
 }

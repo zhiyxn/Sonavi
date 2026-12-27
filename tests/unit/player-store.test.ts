@@ -438,6 +438,21 @@ describe('P04 播放队列', () => {
     expect(wrapper.get('.album-placeholder img').attributes('src')).toBe(
       'sonavi-media://media/cover-handle'
     )
+    await wrapper.get('.album-placeholder img').trigger('error')
+    expect(wrapper.find('.album-placeholder img').exists()).toBe(false)
+    expect(wrapper.find('.album-placeholder svg').exists()).toBe(true)
+
+    await player.replaceQueue(
+      [{ ...track('covered-renewed'), coverUrl: 'sonavi-media://media/cover-handle-renewed' }],
+      0,
+      scope,
+      false
+    )
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.album-placeholder img').attributes('src')).toBe(
+      'sonavi-media://media/cover-handle-renewed'
+    )
+
     player.stop()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.album-placeholder img').exists()).toBe(false)

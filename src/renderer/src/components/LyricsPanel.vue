@@ -19,6 +19,7 @@ const emit = defineEmits<{ close: [] }>()
 const player = usePlayerStore()
 const selectedVariantIndex = ref(0)
 const lyricsLines = ref<HTMLOListElement | null>(null)
+const coverLoadFailed = ref(false)
 
 const lyricsQuery = useQuery({
   queryKey: computed(() => [
@@ -52,6 +53,13 @@ watch(
   () => player.currentEntry?.queueEntryId,
   () => {
     selectedVariantIndex.value = 0
+  }
+)
+
+watch(
+  () => player.track?.coverUrl,
+  () => {
+    coverLoadFailed.value = false
   }
 )
 
@@ -97,11 +105,13 @@ function variantLabel(index: number): string {
     <header>
       <div class="lyrics-header-track">
         <img
-          v-if="player.track?.coverUrl"
+          v-if="player.track?.coverUrl && !coverLoadFailed"
+          :key="player.track.coverUrl"
           :src="player.track.coverUrl"
           alt=""
           aria-hidden="true"
           class="lyrics-header-cover"
+          @error="coverLoadFailed = true"
         />
         <span
           v-else

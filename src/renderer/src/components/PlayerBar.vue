@@ -28,6 +28,8 @@ const queueOpen = ref(false)
 const queueList = ref<HTMLOListElement | null>(null)
 const lyricsOpen = ref(false)
 const seekPreview = ref<number | null>(null)
+const coverLoadFailed = ref(false)
+const failedQueueCoverUrls = ref<Record<string, true>>({})
 
 const stateLabels = {
   idle: '空闲',
@@ -122,6 +124,20 @@ watch(
   () => { seekPreview.value = null }
 )
 
+watch(
+  () => player.track?.coverUrl,
+  () => { coverLoadFailed.value = false }
+)
+
+watch(
+  () => player.queue.map((entry) => entry.track.coverUrl ?? '').join('\n'),
+  () => { failedQueueCoverUrls.value = {} }
+)
+
+function markQueueCoverFailed(url: string): void {
+  failedQueueCoverUrls.value = { ...failedQueueCoverUrls.value, [url]: true }
+}
+
 async function toggleQueue(): Promise<void> {
   queueOpen.value = !queueOpen.value
   if (!queueOpen.value) return
@@ -186,7 +202,13 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
             @click="player.playQueueEntry(entry.queueEntryId)"
           >
             <span class="queue-track-thumb" aria-hidden="true">
-              <img v-if="entry.track.coverUrl" :src="entry.track.coverUrl" alt="" />
+              <img
+                v-if="entry.track.coverUrl && !failedQueueCoverUrls[entry.track.coverUrl]"
+                :key="entry.track.coverUrl"
+                :src="entry.track.coverUrl"
+                alt=""
+                @error="markQueueCoverFailed(entry.track.coverUrl)"
+              />
               <Music v-else :size="15" />
             </span>
             <span class="queue-track-copy">
@@ -231,10 +253,12 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
     <div class="player-track">
       <div class="album-placeholder">
         <img
-          v-if="player.track?.coverUrl"
+          v-if="player.track?.coverUrl && !coverLoadFailed"
+          :key="player.track.coverUrl"
           :src="player.track.coverUrl"
           alt=""
           aria-hidden="true"
+          @error="coverLoadFailed = true"
         />
         <Music v-else :size="18" aria-hidden="true" />
       </div>

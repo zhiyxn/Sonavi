@@ -176,7 +176,7 @@ export function useDesktopIntegration(options?: {
     else if (command === 'pause-for-system') player.pause()
     else if (command === 'network-resumed') {
       if (isNativeBackend) {
-        await queryClient.invalidateQueries()
+        await queryClient.invalidateQueries({ refetchType: 'all' })
         return
       }
       player.pause()

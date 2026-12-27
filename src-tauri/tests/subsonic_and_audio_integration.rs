@@ -143,6 +143,30 @@ async fn start_mock_subsonic_server(
                     })
                     .to_string();
                     write_json(&mut socket, &body).await;
+                } else if path.starts_with("/rest/getSong.view") {
+                    let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).unwrap();
+                    let song_id = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "id")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_else(|| "song-0".to_string());
+                    let body = serde_json::json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "song": {
+                                "id": song_id,
+                                "title": "Backfilled Track",
+                                "artist": "Snapshot Artist",
+                                "album": "Snapshot Album",
+                                "duration": 180,
+                                "coverArt": "cov-1",
+                                "contentType": "audio/flac"
+                            }
+                        }
+                    })
+                    .to_string();
+                    write_json(&mut socket, &body).await;
                 } else if path.starts_with("/rest/getCoverArt.view") {
                     let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).unwrap();
                     let requested_size = parsed
@@ -613,6 +637,47 @@ async fn native_paused_queue_restores_seek_and_covers_until_explicit_clear() {
         .resolve(engine.snapshot().queue[0].track.cover_url.as_ref().unwrap())
         .is_some());
     assert_eq!(engine.snapshot().current_time, 90.);
+
+    // Queueing a cached track whose coverUrl came from a previous epoch of the same active
+    // session must transparently re-mint a current-epoch cover URL so PlayerBar doesn't 404.
+    let mut stale_cached_track = tracks[0].clone();
+    stale_cached_track.cover_url = Some(fresh_cover.clone());
+    engine.replace_queue(vec![stale_cached_track], 0, scope.clone(), false);
+    let reminted_cover = engine.snapshot().queue[0].track.cover_url.clone().unwrap();
+    assert_ne!(reminted_cover, fresh_cover);
+    assert!(handles.resolve(&reminted_cover).is_some());
+
+    // Restoring a legacy paused track without cover_art_id / cover_url must backfill coverArt
+    // via standard OpenSubsonic getSong and persist the recovered cover_art_id.
+    let mut legacy_track = tracks[0].clone();
+    legacy_track.cover_url = None;
+    engine.restore_queue(
+        vec![legacy_track],
+        0,
+        scope.clone(),
+        "sequential".into(),
+        "off".into(),
+    );
+    let mut recovered_cover = None;
+    for _ in 0..40 {
+        if let Some(url) = engine.snapshot().queue[0].track.cover_url.clone() {
+            recovered_cover = Some(url);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let recovered_cover = recovered_cover.expect("getSong should backfill missing cover URL");
+    assert!(handles.resolve(&recovered_cover).is_some());
+    let persisted_after_backfill = DesktopStateService::new(data.clone())
+        .restore_paused_queue(&account)
+        .unwrap();
+    assert_eq!(
+        persisted_after_backfill.tracks[0].cover_art_id.as_deref(),
+        Some("cov-1")
+    );
+
+    // Restore two-track queue before testing entry removal persistence errors below.
+    engine.restore_queue(tracks.clone(), 1, scope.clone(), "sequential".into(), "off".into());
     engine.remove_queue_entry(&engine.snapshot().queue[0].queue_entry_id);
     let last = engine.snapshot().queue[0].queue_entry_id.clone();
     // Block the atomic rename in this temporary profile, then retry the removal.
