@@ -550,3 +550,11 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 决策：D050（按用户明确授权同步更新 `AGENTS.md` 与 `README.md`）。全平台移除 `keyring`（不再调用 macOS Keychain / Windows Credential Manager），彻底消除未签名 macOS 包每次编译/重启反复弹钥匙串密码框的问题。
 - 实现：`src-tauri/src/credentials.rs` 新增 `LocalEncryptedSecretBackend`，使用随机 256 位主密钥（`credentials.key`）和 `AES-256-GCM`（96 位随机 Nonce + `profile_id` AAD）将密文原子写入 `credentials.vault.v1.json`（Unix `0600` 权限），保留下次启动自动登录与多服务器切换，依然严禁明文落盘或进入 renderer / 日志。前端同步将文案更新为「本地加密」。
 - 验证：前端全量验证（`lint` / `typecheck` / 20 文件 107 项单测 / `build`）与 Rust 全量测试（21 项单测 + 1 项集成测试）全部通过。提示：旧版保存在系统钥匙串的账号不自动迁移，升级后需重新登录一次以写入本地加密库。本轮未创建提交、未推送、未发布。
+
+## 修复 GitHub CI（run `52060841707`）编译/审计报错（2026-12-27）
+
+- 根因与修复：
+  1. `tests/unit/library-browse-panels.test.ts`：补充 `enableAutoUnmount(afterEach)` 防止 `MusicPanel` 监听器泄漏到下一用例，并为 12 页分块预取用例显式设置 `15_000` ms 超时（解决 `macos-15-intel` 耗时 5127ms 超时并引发后续断言串扰的问题，未删减断言）。
+  2. `package.json` & `package-lock.json`：升级 `zod@4.6.7`、`vite@7.3.8`、`happy-dom@21.0.4`，并通过 `overrides` 升级 `cross-spawn@7.1.2` 与 `ws@8.23.4`，清零全部 critical/high 漏洞。
+- 本地验证：`npm audit --audit-level=high`（0 critical / 0 high）、`npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 107 项）、`npm run build`（Vite 7.3.8）与 `cargo check --offline --release` 全部通过。
+- 当前状态与下一入口：改动保留在本地 `main` 工作区，**尚未提交或推送**；待用户确认提交并推送以复验三目标 GitHub CI（`Windows x64`、`macOS Intel x64`、`macOS arm64` 仍标为**未验证**），CI 全绿后再确认目标发布版本号以准备新 Release。

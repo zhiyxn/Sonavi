@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createPinia } from 'pinia'
 import type { Plugin } from 'vue'
@@ -44,6 +44,8 @@ function globalOptions() {
     ]
   }
 }
+
+enableAutoUnmount(afterEach)
 
 afterEach(() => {
   vi.clearAllMocks()
@@ -239,7 +241,7 @@ describe('音乐库内嵌搜索与服务端分页', () => {
     expect(wrapper.text()).toContain('歌曲 #331')
     expect(wrapper.text()).toContain('歌曲 #350')
     expect(nextButton().attributes('disabled')).toBeDefined()
-  })
+  }, 15_000)
 
   it('服务器忽略 songOffset 重复返回相同歌曲时停止无限分页且不产生重复曲目', async () => {
     const repeatedTracks = Array.from({ length: 60 }, (_, idx) => ({

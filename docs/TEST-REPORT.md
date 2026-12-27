@@ -1032,3 +1032,25 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 107 项）、`npm run build`：通过；
   - `cargo test --offline --manifest-path src-tauri/Cargo.toml`：通过（21 项 Rust 单测含本地加密库跨重启自动恢复/无明文/删除清理回归 + 1 项端到端集成测试）。
 - 未验证项：Windows 11 x64 与 macOS arm64 实机验证、本机重启后实机自动登录（均标为**未验证**）。本轮未创建提交、未推送、未发布。
+
+## 修复 GitHub CI（run `52060841707`）前端测试超时串扰与高危依赖审计失败（2026-12-27）
+
+- 触发原因：`main` 提交 `e9fcb68` 触发三目标 CI（run `52060841707`）出现两处失败：
+  1. `macOS Intel x64`：`tests/unit/library-browse-panels.test.ts` 中 500 首分块翻页用例在慢速 Intel runner 耗时 `5127ms` 超出 Vitest 默认 `5000ms` 超时，且文件未注册 `enableAutoUnmount(afterEach)`，导致残留的 `MusicPanel` 监听器继续触发 `searchLibrary({ trackOffset: 410, trackCount: 500 })` 并污染紧随其后的「专辑页保留字母列表…」用例断言；
+  2. `Windows x64` 与 `macOS Apple Silicon arm64`：`npm audit --audit-level=high` 报告 2 critical（`vite`、`cross-spawn`）与 3 high（`zod`、`happy-dom`、`ws`）安全漏洞。
+- 修复方案：
+  1. `tests/unit/library-browse-panels.test.ts`：引入 `enableAutoUnmount(afterEach)` 确保每个用例结束后卸载挂载组件、停止监听，并为 12 页 500 首分块预取用例显式设置 `15_000` ms 超时（保留全部断言）；
+  2. `package.json` / `package-lock.json`：将 `zod` 升级至 `4.6.7`、`vite` 升级至 `7.3.8`、`happy-dom` 升级至 `21.0.4`，并在 `overrides` 中固定 `cross-spawn@7.1.2` 与 `ws@8.23.4`。
+- 本地验证结果（macOS 13.7.8 Intel x64 / NVM Node v22.19.0）：
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm audit --audit-level=high --registry=https://registry.npmjs.org` | 通过 | 退出码 0（0 critical、0 high；仅余 16 项开发期 moderate 建议） |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.web.json`、`tsconfig.test.json` 全部通过 |
+| `npm test` | 通过 | 20 个测试文件、107 项全部通过（含 `happy-dom@21.0.4` 与 `library-browse-panels.test.ts` 6/6） |
+| `npm run build` | 通过 | Vite 7.3.8 构建 `dist-renderer/` 通过 |
+| `cargo check --offline --release --manifest-path src-tauri/Cargo.toml` | 通过 | Release（含 `Lean` 精简日志配置）编译无报错 |
+| `git diff --check` | 通过 | 无空白错误 |
+
+- 未验证项：推送后远端 GitHub Actions 在 `Windows x64`、`macOS Intel x64`、`macOS Apple Silicon arm64` 三目标重新跑通完整 CI 及 `tauri build` 打包（标为**未验证**）。本轮未创建提交、未推送、未发布。
