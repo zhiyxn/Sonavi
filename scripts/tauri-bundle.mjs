@@ -3,6 +3,12 @@ import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, sta
 import { join, resolve } from 'node:path'
 
 const ROOT = resolve(process.cwd())
+// CI 使用 release-ci profile 打包，产物在 src-tauri/target/<target>/release-ci/bundle；
+// 本地默认 release，由 workflow 的 SONAVI_BUILD_PROFILE 环境变量传入。
+const BUILD_PROFILE = process.env.SONAVI_BUILD_PROFILE || 'release'
+if (!/^[A-Za-z0-9_-]+$/.test(BUILD_PROFILE)) {
+  throw new Error(`Invalid SONAVI_BUILD_PROFILE: ${BUILD_PROFILE}`)
+}
 const TARGETS = [
   { packageTarget: 'win-x64', extension: 'exe', bundleDir: 'nsis' },
   { packageTarget: 'mac-x64', extension: 'dmg', bundleDir: 'dmg' },
@@ -68,7 +74,7 @@ function verifyBundle(rustTarget, packageTarget, outDir) {
     'src-tauri',
     'target',
     rustTarget,
-    'release',
+    BUILD_PROFILE,
     'bundle',
     targetMeta.bundleDir
   )

@@ -60,3 +60,12 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# CI 打包专用：继承 release，用 thin LTO + 多 codegen-units 换编译与链接速度。
+# 本地 `tauri build` 仍走上面的 fat LTO release，体积最优；
+# CI 产物（build-* / v* tag）体积会略大，但编译链接显著更快。
+[profile.release-ci]
+inherits = "release"
+codegen-units = 16
+lto = "thin"
+opt-level = 2

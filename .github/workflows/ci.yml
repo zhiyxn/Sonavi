@@ -2,8 +2,15 @@ name: Sonavi Tauri CI
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "build-*"
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "screenshots/**"
+      - "**/*.md"
   pull_request:
     branches:
       - main
@@ -12,6 +19,10 @@ on:
       - "docs/**"
       - "screenshots/**"
       - "**/*.md"
+  # 每周在 main 上跑一次完整打包，给 release-ci 依赖缓存预热和保温，
+  # 这样打 build-*/v* tag 时能直接恢复 main 的热缓存。
+  schedule:
+    - cron: "17 19 * * 0"
   workflow_dispatch:
     inputs:
       run_bundle:
@@ -30,10 +41,80 @@ env:
   CARGO_TERM_PROGRESS_WHEN: never
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
+  SONAVI_BUILD_PROFILE: release-ci
 
 jobs:
-  verify:
-    name: ${{ matrix.name }}
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Use project Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install locked Node dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Frontend unit tests
+        run: npm test
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high --registry=https://registry.npmjs.org
+
+  rust-test:
+    name: ${{ matrix.name }} Rust tests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+          # macOS Intel 与 arm64 共用同一套 macOS 代码，Rust 单测仅在 arm64 跑；
+          # Intel 仅在下方 bundle job 做 release 编译与打包验证，避免 PR/push 空转。
+          - name: macOS Apple Silicon arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust test artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          # 与打包缓存隔离，避免 push/PR 的 debug 测试缓存锁死 release-ci 缓存 key；
+          # 仅在 main 保存，PR/tag 只读取 main 热缓存。
+          shared-key: test-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Rust unit and integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  bundle:
+    name: ${{ matrix.name }} bundle
+    if: startsWith(github.ref, 'refs/tags/build-') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_bundle)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -71,33 +152,20 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Cache Rust build artifacts
+      - name: Cache Rust release-ci artifacts
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          # ci 打包与 release.yml 共用同一份纯 release-ci 缓存；
+          # 仅在真正执行打包的 main 运行（schedule / workflow_dispatch）时保存。
+          shared-key: bundle-release-ci-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install locked Node dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Lint
-        run: npm run lint
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Frontend unit tests
-        run: npm test
-
-      - name: Dependency audit
-        run: npm audit --audit-level=high --registry=https://registry.npmjs.org
-
-      - name: Rust unit and integration tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
       - name: Build Tauri release bundle
-        if: startsWith(github.ref, 'refs/tags/build-') || (github.event_name == 'workflow_dispatch' && inputs.run_bundle)
-        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --profile=release-ci
 
       - name: Verify bundle size and SHA-256
-        if: startsWith(github.ref, 'refs/tags/build-') || (github.event_name == 'workflow_dispatch' && inputs.run_bundle)
         run: node scripts/tauri-bundle.mjs verify ${{ matrix.target }} ${{ matrix.package-target }}
