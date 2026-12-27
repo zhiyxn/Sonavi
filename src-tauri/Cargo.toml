@@ -1,6 +1,6 @@
 [package]
 name = "sonavi"
-version = "0.2.0"
+version = "0.2.1"
 description = "Windows 与 macOS 双平台 Navidrome 桌面音乐客户端"
 authors = ["Sonavi contributors"]
 license = "MIT"

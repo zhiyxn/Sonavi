@@ -1184,3 +1184,12 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 111 项）、`npm run build`：全部通过。
   - `cargo check --manifest-path src-tauri/Cargo.toml --locked --offline --release` 与 `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`（41 项单元测试 + 2 项集成测试）：全部通过。
 - **未验证**：三平台 GitHub Actions Release 打包结果（待推标签触发）、Windows 11 x64 与 macOS arm64 实机安装/听音/锁屏休眠，以及正式代码签名与公证。
+
+## `v0.2.1` 发布准备验证（2026-12-27）
+
+- 变更范围：包含 CI `release-ci` 打包与缓存隔离优化（`6f9ea9d`）、底部播放条封面恢复/句柄重签/降级修复（`3044469`）、托盘图标左键弹出菜单（`217d727`）、OS 媒体控制封面同步（`81ddb69`），并同步版本号至 `0.2.1`（`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`）及新增 `docs/RELEASE-NOTES-v0.2.1.md`。
+- 本地验证（macOS Intel x64 / NVM Node.js v22.19.0）：
+  - `node scripts/tauri-bundle.mjs validate-tag v0.2.1`：通过，三处版本一致。
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 111 项）、`npm run build`：全部通过。
+  - `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`（43 项单元测试 + 2 项端到端集成测试）：全部通过。
+- **未验证**：三平台 GitHub Actions Release 打包结果（待推标签触发）、Windows 11 x64 与 macOS arm64 实机托盘菜单/OS 控制中心封面（含 WebP 兼容）/安装/听音，以及正式代码签名与公证。

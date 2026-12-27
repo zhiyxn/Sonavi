@@ -597,3 +597,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 按用户明确指定将版本推进至 `0.2.0`，同步更新 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 并新增 `docs/RELEASE-NOTES-v0.2.0.md`（保留未签名/未公证安全说明与诚实的未验证项说明）。
 - 本地已通过 `validate-tag v0.2.0`、前端 `lint`/`typecheck`/111 项单测/`build`，以及 Rust `cargo check --release` 与 41 项单测 + 2 项集成测试。
 - 提交并推送 `main` 与标签 `v0.2.0` 以触发 `Sonavi Tauri Release` 三平台门禁与发布；Windows 11 x64、macOS arm64 实机与正式签名/公证仍标为**未验证**。
+
+## `v0.2.1` 发布（2026-12-27）
+
+- 汇总 CI 提速与缓存隔离（`6f9ea9d`）、底部播放条封面恢复与句柄重签（`3044469`）、状态栏图标左键弹出控制菜单（`217d727`）及 macOS 控制中心 / Windows SMTC 本地 `file://` 封面同步（`81ddb69`），按用户明确授权推进版本至 `0.2.1` 并新增 `docs/RELEASE-NOTES-v0.2.1.md`。
+- 本地已通过 `validate-tag v0.2.1`、前端 `lint`/`typecheck`/111 项单测/`build`，以及 Rust `cargo test --locked --offline`（43 项单测 + 2 项集成测试）。
+- 推送 `main` 与标签 `v0.2.1` 触发 `Sonavi Tauri Release` 三平台门禁与正式发布；Windows 11 x64、macOS arm64 实机（含控制中心/SMTC 封面与托盘交互）及正式签名/公证仍标为**未验证**。
