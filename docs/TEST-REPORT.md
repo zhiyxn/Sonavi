@@ -934,3 +934,20 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 | `node tests/e2e/electron-smoke.mjs` | 通过 | 本机桌面环境运行通过：启动 1,290 ms，播放进度与音量 Slider 轨道对齐 ≤ 1px、播放控制区水平居中 ≤ 1px、吸顶搜索条对齐与 32px 间距、7 个设置卡片 legend 边框对齐、960×640 最小窗口无横向溢出、浅色/深色主题切换与完整播控/歌词/队列/收藏/歌单/诊断/生命周期全部通过；已目视检查 4 张新截图（`p08-current-platform.png`、`p07-lyrics-current-platform.png`、`p08-diagnostics-current-platform.png`、`p09-desktop-current-platform.png`）；随后微调侧栏副标单行与曲目行细分割线并复跑全量 `lint`、`typecheck`、`test` 与双前端构建通过 |
 
 - 未验证项：Windows 11 x64 与 macOS 13+ Apple Silicon arm64 实机渲染与截图验收、Tauri 原生桌面窗口实时目视验收、真实音乐库大封面墙人工体验（均标为**未验证**）。本轮未创建提交、未推送、未发布。
+
+## 移除 Electron 遗留并切换为纯 Tauri v2 工程（2026-12-27）
+
+- 范围：按 D048 移除 `src/main/`、`src/preload/`、`scripts/`、`tests/e2e/electron-smoke.mjs`、18 个仅测 Electron 主进程的旧单测、`electron.vite.config.ts`、`electron-builder.yml`、`tsconfig.node.json`、`build/entitlements.mac*.plist` 及旧 `.github/workflows/release.yml`；移除 `electron` / `electron-builder` / `electron-vite` / `playwright-core` 等 284 个包；将 `.github/workflows/ci.yml` 切换为 `main` 分支的三目标 Tauri CI。
+- 环境：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0（npm 10.9.3）、Rust/Cargo 工具链。
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm install --offline` | 通过 | 移除 284 个包，0 vulnerabilities |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.web.json`、`tsconfig.test.json` 全部通过 |
+| `npm test` | 通过 | 20 个前端/共享/Tauri 测试文件、106 项测试全部通过 |
+| `npm run build` | 通过 | Vite 7 构建 `dist-renderer/` 通过 |
+| `cargo test --offline --manifest-path src-tauri/Cargo.toml` | 通过 | 15 项 Rust 单元测试 + 1 项本地 HTTP/Symphonia 集成测试全部通过（集成测试在获准本地环回网络环境通过） |
+| Electron 残留扫描 | 通过 | `src/`、`tests/`、`package.json`、`.github/` 均无 Electron 引用 |
+
+- 未验证项：Windows 11 x64 与 macOS 13+ Apple Silicon arm64 实机运行/打包、远端 GitHub Actions `ci.yml` 在 `main` 分支触发运行（尚未推送）。

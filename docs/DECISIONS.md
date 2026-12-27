@@ -523,3 +523,14 @@ rc.8 本地从锁文件重新执行 `npm ci` 后，Electron 44.3.0 尚未安装�
 1. **严格按实际返回数量累加偏移量**：Electron（`src/main/services/library-service.ts`）与 Tauri Rust（`src-tauri/src/library.rs`）的 `search3` 结果均改为以 `offset + actualReturnedLength` 计算 `artistNextOffset`、`albumNextOffset`、`trackNextOffset`，确保服务端实际返回条数小于请求值时不漏歌、不错位。
 2. **有界放宽单页请求量与响应阈值**：共享 `SearchRequestSchema` 与 Rust 校验将 `artistCount`/`albumCount`/`trackCount` 上限从 50 放宽至 500；仅当 `search3` 单次请求总数超过 50 时启用 8 MiB 响应体上限与 25 秒超时，其余小页及接口继续保持 1 MiB / 12 秒边界。Rust HTTP 客户端启用 `pool_max_idle_per_host(16)` 复用热连接。
 3. **音乐页分块切片与临近块尾预取**：`MusicPanel.vue` 空查询浏览使用 `useInfiniteQuery` 按 `songCount=500` 拉取块、界面仍按每页 30 首切片展示；块内翻页零额外网络请求，接近块尾（剩余 ≤ 2 页）时按 `trackNextOffset` 静默预取下一块直至服务端返回空列表，并对忽略 `songOffset` 重复返回相同曲目 ID 的异常服务器做去重终止保护。关键词搜索保持显式提交与 30 首分页。不硬编码任何特定服务器地址。
+
+## D048：彻底移除 Electron 宿主、依赖与旧流水线，切换为纯 Tauri v2 + Rust 工程
+
+- 日期：2026-12-27
+- 状态：已接受（按用户确认执行并替换本地 `main` 分支）
+
+随着 Tauri v2 + Rust 原生音频引擎（D046）、`search3` 快速分页优化（D047）及 EchoBox 风格全站 UI 重做落地，仓库不再维护两套并行的桌面宿主：
+
+1. 删除 `src/main/`、`src/preload/`、`scripts/`（Electron 打包校验脚本）、`tests/e2e/electron-smoke.mjs`、仅测试 Electron 主进程的 18 个旧单元测试、`electron.vite.config.ts`、`electron-builder.yml`、`tsconfig.node.json`、`build/entitlements.mac*.plist` 及旧 `.github/workflows/release.yml`。
+2. `package.json` 移除 `electron`、`electron-builder`、`electron-vite`、`playwright-core` 依赖，统一收口为纯 Tauri v2 + Vite + Vue 3 脚本；`.github/workflows/ci.yml` 切换为三目标 Tauri 跨平台验证流水线（Windows x64、macOS Intel x64、macOS arm64）并监听 `main` 分支。
+3. 历史 Electron `v0.1.0-rc.8` 版本仍完整保存在 Git 标签与远端历史中，无需在工作区继续保留双套后端。

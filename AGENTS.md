@@ -14,23 +14,23 @@ Sonavi 从第一版开始正式、同等支持 Windows 与 macOS：
 
 ## 固定技术与组织边界
 
-- 一个仓库、一套 Electron + electron-vite + Vue 3 + TypeScript + Tailwind CSS + shadcn-vue 工程、一套 renderer 和核心业务代码，分别构建 Windows 与 macOS。
-- Navidrome/Subsonic/OpenSubsonic 客户端、认证、音乐库、搜索、收藏、歌单、AudioEngine、播放队列、歌词、缓存与设置必须共享。
-- 平台差异只进入必要的适配模块，例如 `src/main/platform/` 中的窗口、菜单、快捷键、托盘/Dock、路径与系统生命周期；不得复制页面或在各 Vue 组件散布平台判断。
-- renderer 不使用 Node.js、文件系统、`process` 或原始 `ipcRenderer`。平台信息与业务能力由受限、类型明确、带运行时校验的 preload API 提供。
-- UI 沿用 `Sonavi_UI_v0.1/tokens.css` 的石色、琥珀色与低动画方向；Tailwind CSS 复用这些 tokens，shadcn-vue 组件源码由项目持有并按 Sonavi 风格调整；首轮使用原生窗口框架，不绘制伪系统按钮。
-- Pinia 管客户端状态，TanStack Vue Query 管服务器查询；只有一个 AudioEngine。P01 只建立接口，不提前实现播放器。
+- 一个仓库、一套 Tauri v2（Rust 后端 + 原生音频引擎）+ Vite + Vue 3 + TypeScript + Tailwind CSS + shadcn-vue 工程、一套 renderer 和核心业务代码，分别构建 Windows 与 macOS。
+- Navidrome/Subsonic/OpenSubsonic 客户端、认证、音乐库、搜索、收藏、歌单、原生 AudioEngine、播放队列、歌词、缓存与设置必须共享。
+- 平台差异只进入必要的适配模块，例如 `src-tauri/src/platform/` 中的窗口、菜单、快捷键、托盘/Dock、路径、系统媒体控制与系统生命周期；不得复制页面或在各 Vue 组件散布平台判断。
+- renderer 不使用 Node.js、文件系统、`process` 或未受限的底层命令。平台信息与业务能力由受限、类型明确、带运行时校验的 Tauri bridge API（`src/renderer/src/bridge/tauri-bridge.ts`）提供。
+- UI 沿用暖石色、琥珀色与低动画方向，并结合 EchoBox Music 的苹果原生克制布局；Tailwind CSS 复用这些 tokens，shadcn-vue 组件源码由项目持有并按 Sonavi 风格调整；使用原生窗口框架，不绘制伪系统按钮。
+- Pinia 管客户端状态，TanStack Vue Query 管服务器查询；原生唯一 AudioEngine 位于 `src-tauri/src/audio/`。
 - 公共 Subsonic/OpenSubsonic 协议优先，不依赖 Navidrome 私有 Web API。
-- 使用 electron-builder 的同一配置构建 Windows x64、macOS x64 与 macOS arm64；不得以一台主机的交叉产物代替对应系统运行验收。
+- 使用 `src-tauri/tauri.conf.json` 的同一配置构建 Windows x64、macOS x64 与 macOS arm64；不得以一台主机的交叉产物代替对应系统运行验收。
 
 ## 强制安全边界
 
-- 保持 `contextIsolation=true`、`sandbox=true`、`nodeIntegration=false`、`webSecurity=true` 和严格 CSP。
-- preload 仅暴露明确业务方法；main 校验 IPC 发送者、参数、会话与权限。默认拒绝导航、新窗口与权限请求。
-- 凭据只由 main 管理。后续统一通过 CredentialStore 调用当前锁定 Electron 的 `safeStorage`；不可用或加密失败时不回退明文。
+- 保持 Tauri 严格 CSP（`default-src 'none'`）、禁用 `withGlobalTauri`、最小 capabilities 权限与受限 command 白名单。
+- bridge 仅暴露明确业务方法；Rust 后端校验参数、会话与权限，不提供任意 URL 请求或任意文件系统能力。
+- 凭据只由 Rust 后端管理，通过系统原生密钥库（macOS Keychain / Windows Credential Manager）加密保存；不可用或保存失败时不回退明文。
 - 禁止在代码、renderer store、localStorage、日志、认证 URL 中保存或输出密码、认证 token、salt/token 组合、Cookie 或 Authorization。
-- 不关闭 TLS/证书验证，不用放宽 Electron 安全设置解决兼容性问题。
-- 音频必须流式传输，不得整首读入内存或 Base64 经 IPC。
+- 不关闭 TLS/证书验证，不放宽 CSP 或安全设置解决兼容性问题。
+- 音频必须通过有界分块流式传输，不得整首读入内存或 Base64 经 IPC。
 - 禁止生成恶意代码、推送、发布、上传安装包、索取签名密钥、修改真实服务或删除用户数据，除非用户明确授权。
 
 ## 开发环境与跨平台规则

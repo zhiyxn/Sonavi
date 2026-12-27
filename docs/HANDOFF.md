@@ -482,3 +482,10 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
   - 全站页面：`LibraryPanel.vue`、`MusicPanel.vue`、`ArtistsPanel.vue`、`ArtistList.vue`、`FavoritesPanel.vue`、`PlaylistsPanel.vue`、`ConnectPanel.vue`、`ServerManagementPanel.vue`、`SettingsPanel.vue` 统一升级为自适应 `1240px` 画布、无重边框画廊专辑卡片、带图标悬浮吸顶搜索条、柔和分割曲目表、现代歌单卡片与原生设置分组节奏。
 - 验证：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0 下 `npm run lint`、`npm run typecheck`、`npm test`（38 文件/226 项）、`npm run build`、`npm run build:renderer` 全部通过；Electron 源码 E2E 冒烟（`node tests/e2e/electron-smoke.mjs`）一次通过并目视验收了浅色/深色/歌词/设置四张真实截图（微调后复跑了全量单测与双构建）。
 - 未验证与下一入口：在本机启动开发预览或 Tauri/Electron 打包版人工浏览真实音乐库封面墙，确认视觉与细节是否满意；Windows 11 x64 与 macOS arm64 实机渲染验收仍为**未验证**。本轮未创建提交、未推送、未发布。
+
+## 移除 Electron 遗留并替换到本地 `main` 分支（2026-12-27）
+
+- 决策：D048，彻底移除所有 Electron 宿主代码、依赖（284 个包）、配置、旧 E2E 与主进程旧单测，仓库完全切换为纯 **Tauri v2 + Rust + Vue 3** 工程；`.github/workflows/ci.yml` 切换为监听 `main` 分支的三目标 Tauri CI，同时更新 `AGENTS.md` 边界描述。
+- 验证：macOS 13.7.8 Intel x64 下 `npm run lint`、`npm run typecheck`、`npm test`（20 文件/106 项）、`npm run build` 与 `cargo test`（15 项 Rust 单测 + 1 项 HTTP/Symphonia 集成测试）全部通过，`src/`、`tests/`、`package.json`、`.github/` 零 Electron 引用。
+- 分支状态：按用户要求依次提交 EchoBox 风格 UI 重做与 Electron 清理，并将 `refactor/tauri-rust` 快进合并到本地 `main` 分支（**未推送到远端**）。
+- 下一入口：在本地 `main` 运行 `npm run dev`（即 `tauri dev`）实机体验新 UI 与 Rust 音频引擎；确认无误并经授权后再推送 `main` 触发三目标 Tauri CI。Windows 11 x64 与 macOS arm64 实机仍为**未验证**。

@@ -18,7 +18,6 @@
   "include": [
     "src/renderer/**/*.ts",
     "src/renderer/**/*.vue",
-    "src/preload/index.d.ts",
     "src/shared/**/*.ts"
   ]
 }

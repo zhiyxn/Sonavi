@@ -2,11 +2,9 @@ import { readFile, readdir } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import { DesktopPreferencesSchema } from '../../src/shared/desktop-schema'
 import { hasEnglishTranslation, translate } from '../../src/shared/localization'
-import { macosAdapter } from '../../src/main/platform/macos'
-import { windowsAdapter } from '../../src/main/platform/windows'
 import { getActiveLanguage, setActiveLanguage, t } from '../../src/renderer/src/i18n'
 
-describe('P28 双语与安装包 locale', () => {
+describe('P28 双语字典与 renderer 翻译覆盖', () => {
   it('桌面偏好只接受简体中文和英文', () => {
     const base = { closeAction: 'hide', theme: 'system', checkUpdatesOnStartup: true, volume: 1 }
     expect(DesktopPreferencesSchema.parse({ ...base, language: 'zh-CN' }).language).toBe('zh-CN')
@@ -41,17 +39,5 @@ describe('P28 双语与安装包 locale', () => {
       }
     }
     expect([...missing]).toEqual([])
-  })
-
-  it('Windows 与 macOS 应用菜单使用已保存语言', () => {
-    expect(windowsAdapter.createMenuTemplate('Sonavi', 'en-US')[0]?.label).toBe('File')
-    expect(macosAdapter.createMenuTemplate('Sonavi', 'en-US')[1]?.label).toBe('Edit')
-    expect(windowsAdapter.createMenuTemplate('Sonavi', 'zh-CN')[0]?.label).toBe('文件')
-  })
-
-  it('electron-builder 只保留中文与英文 Electron locale', async () => {
-    const config = await readFile('electron-builder.yml', 'utf8')
-    expect(config).toMatch(/win:[\s\S]*?electronLanguages:\s*\n\s*- zh-CN\s*\n\s*- en-US/)
-    expect(config).toMatch(/mac:[\s\S]*?electronLanguages:\s*\n\s*- zh_CN\s*\n\s*- en-US/)
   })
 })
