@@ -188,11 +188,12 @@ onMounted(() => {
 
 <template>
   <section class="connect-panel" aria-labelledby="connect-title">
-    <p class="eyebrow">CONNECT</p>
-    <h1 id="connect-title">
-      {{ t(props.initialProfile ? '更新服务器账号' : props.managementMode ? '添加服务器' : '连接你的音乐空间') }}
-    </h1>
-    <p class="intro">{{ t('添加 Navidrome、Subsonic 或 OpenSubsonic 服务器。已保存账号可直接切换，密码不会回填到 renderer。') }}</p>
+    <div class="connect-hero">
+      <h1 id="connect-title">
+        {{ t(props.initialProfile ? '更新服务器账号' : props.managementMode ? '添加服务器' : '连接你的音乐空间') }}
+      </h1>
+      <p class="intro">{{ t('添加 Navidrome、Subsonic 或 OpenSubsonic 服务器。已保存账号可直接切换，密码不会回填到 renderer。') }}</p>
+    </div>
 
     <section
       v-if="!props.managementMode && (profilesLoading || savedProfiles.length)"

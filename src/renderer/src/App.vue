@@ -466,9 +466,6 @@ async function confirmForget(): Promise<void> {
       id="main-content"
       ref="workspace"
       class="workspace"
-      :class="{
-        'workspace-album-detail': selectedAlbumId
-      }"
       @scroll.passive="rememberWorkspaceScroll"
     >
       <div id="connect" class="content-frame">

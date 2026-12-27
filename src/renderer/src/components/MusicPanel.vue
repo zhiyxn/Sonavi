@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref, watch } from 'vue'
-import { Heart, Search } from '@lucide/vue'
+import { Heart, ListPlus, Music, Play, RefreshCw, Search, Volume2 } from '@lucide/vue'
 import type { TrackSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
+import { formatDuration } from '../lib/format'
 import { useErrorToast } from '../lib/notifications'
 import { searchLibrary } from '../services/library'
 import { usePlayerStore } from '../stores/player'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
+import DeferredCoverImage from './DeferredCoverImage.vue'
 import {
   Pagination,
   PaginationContent,
@@ -234,37 +236,52 @@ function appendTrack(track: TrackSummary): void {
 
 <template>
   <section ref="pageSection" class="min-h-full" aria-labelledby="music-title">
-    <div class="page-header">
-      <div>
-        <p class="eyebrow">MUSIC</p>
-        <h1 id="music-title">{{ t('音乐') }}</h1>
+    <header class="echobox-topbar">
+      <div class="topbar-leading">
+        <h1 id="music-title" class="topbar-title">
+          {{ submittedQuery ? t('“{query}”的歌曲', { query: submittedQuery }) : t('音乐') }}
+        </h1>
+        <span v-if="tracks.length > 0" class="topbar-meta">
+          {{ pageLoading ? t('第 {page} 页 · 加载中', { page }) : t('第 {page} 页 · {count} 首', { page, count: tracks.length }) }}
+        </span>
       </div>
-    </div>
-    <form class="search-form search-form-sticky" role="search" @submit.prevent="submitSearch">
-      <label class="search-field has-icon">
-        <Search :size="16" class="search-field-icon" aria-hidden="true" />
-        <span class="sr-only">{{ t('搜索歌曲') }}</span>
-        <Input
-          v-model="input"
-          type="search"
-          maxlength="200"
-          autocomplete="off"
-          :placeholder="t('搜索歌曲')"
-          @keydown.enter="handleSearchEnter"
-        />
-      </label>
-      <Button type="submit">{{ t('搜索') }}</Button>
-      <Button
-        type="button"
-        variant="outline"
-        :disabled="isFetching"
-        @click="refreshCurrentView"
-      >
-        {{ t(isFetching ? '正在刷新…' : '刷新') }}
-      </Button>
-    </form>
 
-    <p v-if="isPending" class="mt-5 text-sm text-sonavi-muted" role="status">{{ t('正在读取音乐…') }}</p>
+      <div class="topbar-actions">
+        <form class="topbar-search" role="search" @submit.prevent="submitSearch">
+          <Search :size="15" class="topbar-search-icon" aria-hidden="true" />
+          <label class="sr-only" for="music-search-input">{{ t('搜索歌曲') }}</label>
+          <Input
+            id="music-search-input"
+            v-model="input"
+            type="search"
+            maxlength="200"
+            autocomplete="off"
+            :placeholder="t('搜索歌曲')"
+            @keydown.enter="handleSearchEnter"
+          />
+          <button
+            type="submit"
+            class="topbar-search-submit"
+            :aria-label="t('搜索')"
+          >
+            <Search :size="13" aria-hidden="true" />
+          </button>
+        </form>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          :disabled="isFetching"
+          :aria-label="t('刷新')"
+          :title="t('刷新')"
+          @click="refreshCurrentView"
+        >
+          <RefreshCw :size="16" :class="{ 'icon-spin': isFetching }" aria-hidden="true" />
+        </Button>
+      </div>
+    </header>
+
+    <p v-if="isPending" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取音乐…') }}</p>
     <div
       v-else-if="isBlockingError"
       class="state-card"
@@ -274,43 +291,94 @@ function appendTrack(track: TrackSummary): void {
       <Button class="mt-4" size="sm" @click="refreshCurrentView">{{ t('重试') }}</Button>
     </div>
     <template v-else>
-      <p v-if="tracks.length === 0 && !pageLoading" class="mt-6 text-sm text-sonavi-muted">
-        {{ submittedQuery ? t('没有找到“{query}”的歌曲。', { query: submittedQuery }) : t('音乐库中暂无歌曲。') }}
-      </p>
+      <div v-if="tracks.length === 0 && !pageLoading" class="empty-state">
+        <span class="empty-state-icon" aria-hidden="true"><Music :size="24" /></span>
+        <p>{{ submittedQuery ? t('没有找到“{query}”的歌曲。', { query: submittedQuery }) : t('音乐库中暂无歌曲。') }}</p>
+      </div>
       <template v-else>
-        <header class="search-result-section-header">
-          <h2>{{ submittedQuery ? t('“{query}”的歌曲', { query: submittedQuery }) : t('全部歌曲') }}</h2>
-          <span>{{ pageLoading ? t('第 {page} 页 · 加载中', { page }) : t('第 {page} 页 · {count} 首', { page, count: tracks.length }) }}</span>
-        </header>
         <p v-if="pageLoading" class="settings-help" role="status">{{ t('正在加载歌曲第 {page} 页…', { page }) }}</p>
-        <ol v-else class="track-results">
-          <li v-for="track in tracks" :key="track.id">
-            <span class="min-w-0">
-              <strong>{{ track.title }}</strong>
-              <small>{{ track.artist }} · {{ track.album }}</small>
-            </span>
-            <span class="track-row-actions">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                :disabled="pendingKey === `track:${track.id}`"
-                :aria-label="t(track.starred ? '取消收藏 {title}' : '收藏 {title}', { title: track.title })"
-                :aria-pressed="track.starred"
-                @click="toggleStarred('track', track.id, !track.starred)"
+        <div v-else class="track-table-wrap">
+          <div class="track-table-header" aria-hidden="true">
+            <span />
+            <span>{{ t('标题') }}</span>
+            <span class="col-album">{{ t('专辑') }}</span>
+            <span class="col-duration">{{ t('时长') }}</span>
+            <span />
+          </div>
+          <ol class="track-table" :aria-label="t('歌曲列表')">
+            <li
+              v-for="track in tracks"
+              :key="track.id"
+              class="track-row"
+              :class="{ 'is-current': player.track?.id === track.id }"
+            >
+              <button
+                type="button"
+                class="track-thumb-btn"
+                :aria-label="t('播放 {title}', { title: track.title })"
+                @click="playTrack(track)"
               >
-                <Heart
-                  :size="16"
-                  :fill="track.starred ? 'currentColor' : 'none'"
-                  :class="{ 'text-[var(--sonavi-accent)]': track.starred }"
-                  aria-hidden="true"
+                <DeferredCoverImage
+                  v-if="track.coverUrl"
+                  :src="track.coverUrl"
+                  :alt="t('{name} 封面', { name: track.album || track.title })"
+                  image-class="size-full object-cover"
+                  placeholder-class="size-full bg-[var(--sonavi-subtle)]"
                 />
-              </Button>
-              <Button variant="outline" size="sm" @click="appendTrack(track)">{{ t('加入队列') }}</Button>
-              <Button size="sm" @click="playTrack(track)">{{ t('播放') }}</Button>
-            </span>
-          </li>
-        </ol>
+                <Music v-else :size="16" aria-hidden="true" />
+                <span class="track-thumb-play" aria-hidden="true">
+                  <Volume2 v-if="player.track?.id === track.id" :size="15" />
+                  <Play v-else :size="15" fill="currentColor" class="translate-x-[1px]" />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="track-title-btn"
+                @click="playTrack(track)"
+              >
+                <span class="track-title-text">{{ track.title }}</span>
+                <span class="track-sub-text">{{ track.artist }}</span>
+              </button>
+
+              <span class="track-album-cell">{{ track.album }}</span>
+
+              <span class="track-duration-cell">{{ formatDuration(track.duration) }}</span>
+
+              <span class="track-actions-cell">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="track-action-subtle"
+                  :class="{ 'is-starred': track.starred }"
+                  :disabled="pendingKey === `track:${track.id}`"
+                  :aria-label="t(track.starred ? '取消收藏 {title}' : '收藏 {title}', { title: track.title })"
+                  :aria-pressed="track.starred"
+                  @click="toggleStarred('track', track.id, !track.starred)"
+                >
+                  <Heart
+                    :size="15"
+                    :fill="track.starred ? 'currentColor' : 'none'"
+                    :class="{ 'text-[var(--sonavi-accent)]': track.starred }"
+                    aria-hidden="true"
+                  />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="track-action-subtle"
+                  :aria-label="t('加入队列 {title}', { title: track.title })"
+                  :title="t('加入队列')"
+                  @click="appendTrack(track)"
+                >
+                  <ListPlus :size="16" aria-hidden="true" />
+                </Button>
+              </span>
+            </li>
+          </ol>
+        </div>
       </template>
+
       <div v-if="tracks.length > 0 || page > 1" class="search-pagination" data-testid="music-pagination">
         <Pagination
           :page="page"
@@ -335,7 +403,7 @@ function appendTrack(track: TrackSummary): void {
             <PaginationNext :aria-label="t('歌曲下一页')" />
           </PaginationContent>
         </Pagination>
-        <p class="settings-help text-center">{{ t('歌曲每页最多显示 30 首') }}</p>
+        <p class="text-center text-xs text-sonavi-muted">{{ t('歌曲每页最多显示 30 首') }}</p>
       </div>
     </template>
   </section>

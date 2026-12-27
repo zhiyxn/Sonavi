@@ -489,3 +489,15 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 验证：macOS 13.7.8 Intel x64 下 `npm run lint`、`npm run typecheck`、`npm test`（20 文件/106 项）、`npm run build` 与 `cargo test`（15 项 Rust 单测 + 1 项 HTTP/Symphonia 集成测试）全部通过，`src/`、`tests/`、`package.json`、`.github/` 零 Electron 引用。
 - 分支状态：按用户要求依次提交 EchoBox 风格 UI 重做与 Electron 清理，并将 `refactor/tauri-rust` 快进合并到本地 `main` 分支（**未推送到远端**）。
 - 下一入口：在本地 `main` 运行 `npm run dev`（即 `tauri dev`）实机体验新 UI 与 Rust 音频引擎；确认无误并经授权后再推送 `main` 触发三目标 Tauri CI。Windows 11 x64 与 macOS arm64 实机仍为**未验证**。
+
+## EchoBox 风格 6 项深度 UI 重构（2026-12-27）
+
+- 变更摘要：在 `main` 分支工作区按用户确认的 6 项方案彻底重做页面骨架与音乐播放器交互：
+  1. 统一吸顶玻璃工具栏（`.echobox-topbar`），移除全站旧眉题与整行大搜索框，搜索胶囊与刷新图标收整至顶栏右侧；
+  2. 专辑详情升级为顶部横向大封面 Hero（含「播放全部」「随机播放」「收藏」）+ 下方通透表格式曲目表（当前播放琥珀高亮、等宽时长、点击即播与克制图标操作）；
+  3. 音乐页与收藏歌曲升级为带 40px 迷你封面的现代音乐表格；
+  4. 歌单页收起常驻大表单，默认展示 1:1 封面画廊，右上角「+ 新建歌单」按需展开创建面板，详情页同步升级为 Hero + 曲目表；
+  5. 底部播放栏升级为 78px 纤薄磨砂栏（去掉“正在播放”大边框胶囊），队列抽屉增加 36px 迷你封面，歌词浮层升级为带封面头的大视窗沉浸排版；
+  6. 艺术家页与收藏艺术家升级为多列正圆头像画廊网格；设置页同步改为 macOS 系统设置分组卡片。
+- 验证：`npm run lint`、`npm run typecheck`、`npm test`（20 文件/105 项）、`npm run build`、`cargo check --offline` 全部通过。
+- 未验证与下一入口：直接运行 `npm run dev` 在 Tauri 实机窗口中目视验收 6 项新界面；满意后再决定是否提交与推送 `main`。Windows 11 x64 与 macOS arm64 实机仍为**未验证**。

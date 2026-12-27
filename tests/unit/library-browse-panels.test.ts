@@ -70,7 +70,8 @@ describe('音乐库内嵌搜索与服务端分页', () => {
       global: globalOptions()
     })
     await flushPromises()
-    expect(wrapper.get('form').classes()).toContain('search-form-sticky')
+    expect(wrapper.get('header').classes()).toContain('echobox-topbar')
+    expect(wrapper.get('form').classes()).toContain('topbar-search')
     expect(wrapper.get('button[aria-label="收藏 全部歌曲"]').find('svg').exists()).toBe(true)
 
     expect(searchLibrary).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -292,7 +293,8 @@ describe('音乐库内嵌搜索与服务端分页', () => {
       global: globalOptions()
     })
     await flushPromises()
-    expect(wrapper.get('form').classes()).toContain('search-form-sticky')
+    expect(wrapper.get('header').classes()).toContain('echobox-topbar')
+    expect(wrapper.get('form').classes()).toContain('topbar-search')
 
     expect(listAlbums).toHaveBeenCalledOnce()
     expect(searchLibrary).not.toHaveBeenCalled()
@@ -323,7 +325,8 @@ describe('音乐库内嵌搜索与服务端分页', () => {
       global: globalOptions()
     })
     await flushPromises()
-    expect(wrapper.get('form').classes()).toContain('search-form-sticky')
+    expect(wrapper.get('header').classes()).toContain('echobox-topbar')
+    expect(wrapper.get('form').classes()).toContain('topbar-search')
 
     expect(searchLibrary).toHaveBeenLastCalledWith(expect.objectContaining({
       query: '',

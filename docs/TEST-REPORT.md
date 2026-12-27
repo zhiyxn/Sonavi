@@ -951,3 +951,18 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 | Electron 残留扫描 | 通过 | `src/`、`tests/`、`package.json`、`.github/` 均无 Electron 引用 |
 
 - 未验证项：Windows 11 x64 与 macOS 13+ Apple Silicon arm64 实机运行/打包、远端 GitHub Actions `ci.yml` 在 `main` 分支触发运行（尚未推送）。
+
+## EchoBox 风格 6 项深度 UI 重构验证（2026-12-27）
+
+- 范围：按用户确认的 6 项深度方案彻底重构全部页面骨架与交互范式：统一吸顶玻璃工具栏（去除旧眉题与整行大搜索框）、专辑/艺术家/歌单顶部大封面 Hero + 播放全部/随机播放、音乐/专辑/收藏/歌单通透表格式曲目列表（带迷你封面、等宽时长、播放高亮与克制图标操作）、圆形头像艺术家画廊、收起歌单常驻大表单改为按需展开、78px 纤薄底栏（移除“正在播放”边框胶囊）+ 带封面队列抽屉与大视窗沉浸式歌词、macOS 分组列表式设置页。
+- 环境：macOS 13.7.8 Intel x64、NVM Node.js v22.19.0（npm 10.9.3）、Rust/Cargo 工具链。
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `npm run lint` | 通过 | 0 warning |
+| `npm run typecheck` | 通过 | `tsconfig.web.json`、`tsconfig.test.json` 全部通过 |
+| `npm test` | 通过 | 20 个前端/共享/Tauri 测试文件、105 项全部通过（已将 7 个测试文件的旧表单/眉题断言同步更新为新 EchoBox 交互回归，含全量中英文词条校验） |
+| `npm run build` | 通过 | Vite 7 构建 `dist-renderer/` 通过 |
+| `cargo check --offline --manifest-path src-tauri/Cargo.toml` | 通过 | Rust 宿主编译校验通过 |
+
+- 未验证项：本机 Tauri 实机窗口目视验收、真实音乐库大封面墙人工体验、Windows 11 x64 与 macOS Apple Silicon arm64 实机渲染验收（均标为**未验证**）。本轮未创建提交、未推送、未发布。

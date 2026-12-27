@@ -288,13 +288,14 @@ describe('共享应用外壳', () => {
     expect(session.connection).not.toBeNull()
   })
 
-  it('页面眉题只显示栏目名称，不保留无意义的重复编号', async () => {
+  it('页面顶栏标题干净呈现栏目名称，不保留旧版重复眉题或编号', async () => {
     installPlatformApi('windows')
     const pinia = createPinia()
     const wrapper = mount(App, { global: { plugins: [pinia, VueQueryPlugin] } })
     await flushPromises()
 
-    expect(wrapper.get('.eyebrow').text()).toBe('CONNECT')
+    expect(wrapper.get('h1').text()).toBe('连接你的音乐空间')
+    expect(wrapper.find('.eyebrow').exists()).toBe(false)
     const session = useSessionStore(pinia)
     session.establish({
       ok: true,
@@ -313,12 +314,12 @@ describe('共享应用外壳', () => {
     await flushPromises()
 
     const headings = [
-      ['音乐', 'MUSIC'],
-      ['专辑', 'LIBRARY'],
-      ['艺术家', 'ARTISTS'],
-      ['收藏', 'FAVORITES'],
-      ['歌单', 'PLAYLISTS'],
-      ['设置', 'SETTINGS']
+      ['音乐', '音乐'],
+      ['专辑', '全部专辑'],
+      ['艺术家', '艺术家'],
+      ['收藏', '收藏'],
+      ['歌单', '歌单'],
+      ['设置', '设置']
     ] as const
     const workspace = wrapper.get('.workspace')
     for (const [navigationLabel, heading] of headings) {
@@ -328,8 +329,8 @@ describe('共享应用外壳', () => {
       expect(navigation).toBeDefined()
       await navigation!.trigger('click')
       await flushPromises()
-      expect(wrapper.get('.eyebrow').text()).toBe(heading)
-      expect(wrapper.get('.eyebrow').text()).not.toContain('/')
+      expect(wrapper.get('h1').text()).toBe(heading)
+      expect(wrapper.find('.eyebrow').exists()).toBe(false)
       expect(workspace.classes()).not.toContain('workspace-artists-list')
     }
   })
@@ -539,7 +540,6 @@ describe('共享应用外壳', () => {
     artistsPanel.vm.$emit('openAlbum', 'album-1')
     await flushPromises()
     expect(workspace.element.scrollTop).toBe(0)
-    expect(workspace.classes()).toContain('workspace-album-detail')
     expect(navigation('艺术家').classes()).toContain('active')
     expect(navigation('专辑').classes()).not.toContain('active')
     const libraryPanel = wrapper.getComponent({ name: 'LibraryPanel' })
@@ -553,7 +553,6 @@ describe('共享应用外壳', () => {
     expect(wrapper.getComponent({ name: 'ArtistsPanel' }).props('selectedArtistId')).toBe('artist-1')
     expect(navigation('艺术家').classes()).toContain('active')
     expect(workspace.element.scrollTop).toBe(410)
-    expect(workspace.classes()).not.toContain('workspace-album-detail')
 
     wrapper.getComponent({ name: 'ArtistsPanel' }).vm.$emit('update:selectedArtistId', null)
     await flushPromises()

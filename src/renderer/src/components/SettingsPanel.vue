@@ -276,227 +276,239 @@ async function exportDiagnostics(): Promise<void> {
 
 <template>
   <section class="min-h-full" aria-labelledby="settings-title">
-    <div class="page-header">
-      <div>
-        <p class="eyebrow">SETTINGS</p>
-        <h1 id="settings-title">{{ t('设置') }}</h1>
+    <header class="echobox-topbar">
+      <div class="topbar-leading">
+        <h1 id="settings-title" class="topbar-title">{{ t('设置') }}</h1>
       </div>
-    </div>
-    <dl class="settings-list">
-      <div><dt>{{ t('平台') }}</dt><dd>{{ applicationInfo.platformLabel }}</dd></div>
-      <div><dt>{{ t('服务器') }}</dt><dd>{{ connection.server.baseUrl }}</dd></div>
-      <div><dt>{{ t('协议版本') }}</dt><dd>{{ connection.server.protocolVersion }}</dd></div>
-      <div>
-        <dt>{{ t('转码跳转') }}</dt>
-        <dd>{{ t(supportsTranscodeOffset ? '服务器已声明 transcodeOffset' : '未确认支持，将禁用转码进度跳转') }}</dd>
+    </header>
+
+    <div class="settings-container">
+      <p v-if="statusMessage" class="settings-status" role="status">{{ statusMessage }}</p>
+
+      <section class="settings-group">
+        <h2 class="settings-group-title">{{ t('当前连接') }}</h2>
+        <dl class="settings-card m-0">
+          <div class="settings-row"><dt class="settings-row-label">{{ t('平台') }}</dt><dd class="settings-row-value">{{ applicationInfo.platformLabel }}</dd></div>
+          <div class="settings-row"><dt class="settings-row-label">{{ t('服务器') }}</dt><dd class="settings-row-value">{{ connection.server.baseUrl }}</dd></div>
+          <div class="settings-row"><dt class="settings-row-label">{{ t('协议版本') }}</dt><dd class="settings-row-value">{{ connection.server.protocolVersion }}</dd></div>
+          <div class="settings-row">
+            <dt class="settings-row-label">{{ t('转码跳转') }}</dt>
+            <dd class="settings-row-value">{{ t(supportsTranscodeOffset ? '服务器已声明 transcodeOffset' : '未确认支持，将禁用转码进度跳转') }}</dd>
+          </div>
+          <div class="settings-row"><dt class="settings-row-label">{{ t('后台播放') }}</dt><dd class="settings-row-value">{{ t('托盘 / 菜单栏驻留；选择“退出 Sonavi”才停止播放宿主') }}</dd></div>
+        </dl>
+      </section>
+
+      <form v-if="desktopSettings" class="settings-group" @submit.prevent="saveDesktopSettings">
+        <h2 class="settings-group-title">{{ t('桌面行为') }}</h2>
+        <div class="settings-card">
+          <div class="settings-row">
+            <Label class="settings-row-label" for="close-action">{{ t('关闭窗口时') }}</Label>
+            <Select v-model="desktopSettings.closeAction">
+              <SelectTrigger id="close-action" class="w-full" :aria-label="t('关闭窗口时')">
+                <SelectValue>{{ selectedCloseActionLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in closeActionOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="settings-row">
+            <Label class="settings-row-label" for="appearance-theme">{{ t('外观') }}</Label>
+            <Select v-model="desktopSettings.theme">
+              <SelectTrigger id="appearance-theme" class="w-full" :aria-label="t('外观')">
+                <SelectValue>{{ selectedThemeLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in themeOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="settings-row">
+            <Label class="settings-row-label" for="interface-language">{{ t('界面语言') }}</Label>
+            <Select v-model="desktopSettings.language">
+              <SelectTrigger id="interface-language" class="w-full" :aria-label="t('界面语言')">
+                <SelectValue>{{ selectedLanguageLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in languageOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="settings-row">
+            <Label class="settings-row-label" for="check-updates-on-startup">{{ t('启动时检查更新') }}</Label>
+            <Checkbox id="check-updates-on-startup" v-model="desktopSettings.checkUpdatesOnStartup" />
+          </div>
+          <div class="settings-footer-bar">
+            <p class="settings-help">
+              {{ t('最小化始终保留播放。隐藏后可从 Windows 托盘或 macOS 菜单栏重新显示；托盘菜单中的“退出 Sonavi”会停止播放并退出进程。') }}
+            </p>
+            <Button type="submit" size="sm" :disabled="savingDesktop">
+              {{ t(savingDesktop ? '正在保存…' : '保存桌面设置') }}
+            </Button>
+          </div>
+        </div>
+      </form>
+
+      <section class="settings-group">
+        <h2 class="settings-group-title">{{ t('检查更新') }}</h2>
+        <div class="settings-card">
+          <div class="settings-row-inline">
+            <div class="space-y-1">
+              <p class="m-0 text-sm font-medium">{{ t('当前版本：v{version}', { version: applicationInfo.version }) }}</p>
+              <p v-if="updates.status !== 'idle'" class="settings-help" role="status">
+                <template v-if="updates.status === 'checking'">{{ t('正在查询公开发布版本…') }}</template>
+                <template v-else-if="updates.status === 'available'">{{ t('发现新版本：{version}', { version: updates.availableVersion }) }}</template>
+                <template v-else-if="updates.status === 'up-to-date'">{{ t('当前已是最新版本。') }}</template>
+                <template v-else>{{ t('检查更新失败，请检查网络或稍后重试。') }}</template>
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Button v-if="updates.status === 'available' && updates.downloadAvailable" size="sm" :disabled="openingDownload" @click="openInstallerDownload">
+                {{ t(openingDownload ? '正在打开下载链接…' : '下载当前系统安装包') }}
+              </Button>
+              <Button v-if="updates.status === 'available'" variant="ghost" size="sm" @click="openReleaseListing">
+                {{ t('查看发布页') }}
+              </Button>
+              <Button variant="outline" size="sm" :disabled="updates.status === 'checking' || openingDownload" @click="checkUpdates">
+                {{ t(updates.status === 'checking' ? '正在检查…' : '检查更新') }}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <form v-if="settings" class="settings-group" @submit.prevent="saveSettings">
+        <h2 class="settings-group-title">{{ t('播放策略') }} · {{ t('网络代理') }}</h2>
+        <div class="settings-card">
+          <div class="settings-row">
+            <Label class="settings-row-label" for="playback-mode">{{ t('播放模式') }}</Label>
+            <Select v-model="settings.playback.mode">
+              <SelectTrigger id="playback-mode" class="w-full" :aria-label="t('播放模式')">
+                <SelectValue>{{ selectedPlaybackModeLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in playbackModeOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="settings-row">
+            <Label class="settings-row-label" for="max-bitrate">{{ t('转码最高码率') }}</Label>
+            <Select v-model="settings.playback.maxBitRate">
+              <SelectTrigger id="max-bitrate" class="w-full" :aria-label="t('转码最高码率')">
+                <SelectValue>{{ selectedBitRateLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in bitRateOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="settings-row">
+            <Label class="settings-row-label" for="proxy-mode">{{ t('代理模式') }}</Label>
+            <Select v-model="settings.proxy.mode">
+              <SelectTrigger id="proxy-mode" class="w-full" :aria-label="t('代理模式')">
+                <SelectValue>{{ selectedProxyModeLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in proxyModeOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div v-if="settings.proxy.mode === 'manual'" class="settings-row">
+            <Label class="settings-row-label" for="manual-proxy-url">{{ t('代理地址') }}</Label>
+            <Input
+              id="manual-proxy-url"
+              :model-value="settings.proxy.manualUrl ?? ''"
+              type="text"
+              required
+              placeholder="http://127.0.0.1:7890"
+              autocomplete="off"
+              spellcheck="false"
+              @update:model-value="settings.proxy.manualUrl = String($event).trim()"
+            />
+          </div>
+          <div class="settings-footer-bar">
+            <p class="settings-help">
+              {{ t('API、封面和音频共用此策略。切换代理会关闭旧连接；失败时不会静默改为直连。') }}
+            </p>
+            <Button type="submit" size="sm" :disabled="saving">
+              {{ t(saving ? '正在保存…' : '保存播放与网络设置') }}
+            </Button>
+          </div>
+        </div>
+      </form>
+
+      <section class="settings-group">
+        <h2 class="settings-group-title">{{ t('封面缓存') }}</h2>
+        <div class="settings-card">
+          <div class="settings-row-inline">
+            <div class="space-y-1">
+              <p class="settings-help">{{ t('按账号隔离、最近最少使用淘汰，单账号上限 128 MiB；不缓存音频，不提供离线下载。') }}</p>
+              <p v-if="cacheInfo" class="m-0 text-xs font-medium text-sonavi-ink">
+                {{ t('{count} 项', { count: cacheInfo.itemCount }) }} · {{ formatBytes(cacheInfo.totalBytes) }} / {{ formatBytes(cacheInfo.maxBytes) }}
+              </p>
+            </div>
+            <Button variant="outline" size="sm" :disabled="clearingCache" @click="requestClearCache">
+              {{ t(clearingCache ? '正在清理…' : '清空当前账号缓存') }}
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h2 class="settings-group-title">{{ t('连接诊断') }}</h2>
+        <div class="settings-card">
+          <div class="settings-row-inline">
+            <p class="settings-help">{{ t('仅记录阶段、端点名、状态、类型、分类、耗时与脱敏后的错误文本，不记录 URL、账号、token、资源 ID 或响应正文。') }}</p>
+            <div class="flex shrink-0 gap-2">
+              <Button variant="outline" size="sm" @click="refreshDiagnostics">{{ t('刷新') }}</Button>
+              <Button variant="ghost" size="sm" @click="exportDiagnostics">{{ t('导出') }}</Button>
+            </div>
+          </div>
+          <p v-if="diagnostics.length === 0" class="settings-help px-[18px] pb-[14px]">
+            {{ t('暂无请求记录；使用音乐库或播放后再刷新。') }}
+          </p>
+          <ol v-else class="diagnostics-list">
+            <li v-for="entry in diagnostics.slice(0, 20)" :key="entry.id">
+              <strong>{{ stageLabels[entry.stage] }}</strong>
+              <span>
+                {{ entry.event || entry.operation || '—' }}<template v-if="entry.requestContext"> · {{ entry.requestContext }}</template><template v-if="entry.attempt"> · {{ t('第 {attempt} 次', { attempt: entry.attempt }) }}</template> · {{ entry.status ?? '—' }} · {{ entry.contentType || t('无类型') }} · {{ entry.durationMs }} ms<template v-if="entry.queueMs !== undefined"> · {{ t('排队 {duration} ms', { duration: entry.queueMs }) }}</template><template v-if="entry.upstreamMs !== undefined"> · {{ t('上游 {duration} ms', { duration: entry.upstreamMs }) }}</template><template v-if="entry.responseHeadersMs !== undefined"> · {{ t('响应头 {duration} ms', { duration: entry.responseHeadersMs }) }}</template><template v-if="entry.responseBytes !== undefined"> · {{ t('已读 {size}', { size: formatBytes(entry.responseBytes) }) }}</template>
+              </span>
+              <span>{{ entry.errorCategory }} · {{ t(entry.recommendation) }}</span>
+              <span v-if="entry.errorDetail">{{ entry.errorName || 'Error' }}: {{ t(entry.errorDetail) }}</span>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h2 class="settings-group-title">{{ t('应用恢复') }}</h2>
+        <div class="settings-card">
+          <div class="settings-row-inline">
+            <p class="settings-help">{{ t('界面或播放状态异常时，可关闭当前进程并重新打开 Sonavi。当前队列会按既有退出流程保存，并在重启后以暂停状态恢复；若整个应用已无法响应，仍需使用系统强制退出。') }}</p>
+            <Button variant="outline" size="sm" :disabled="restarting" @click="restartConfirmationOpen = true">
+              {{ t(restarting ? '正在重启…' : '重启 Sonavi') }}
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <div class="settings-danger-bar">
+        <Button variant="outline" @click="disconnectConfirmationOpen = true">{{ t('断开连接') }}</Button>
+        <Button variant="ghost" @click="emit('forget')">{{ t('退出并忘记账号') }}</Button>
       </div>
-      <div><dt>{{ t('后台播放') }}</dt><dd>{{ t('托盘 / 菜单栏驻留；选择“退出 Sonavi”才停止播放宿主') }}</dd></div>
-    </dl>
-
-    <form v-if="desktopSettings" class="settings-form" @submit.prevent="saveDesktopSettings">
-      <fieldset>
-        <legend>{{ t('桌面行为') }}</legend>
-        <div class="settings-control-row">
-          <Label for="close-action">{{ t('关闭窗口时') }}</Label>
-          <Select v-model="desktopSettings.closeAction">
-            <SelectTrigger id="close-action" class="w-full" :aria-label="t('关闭窗口时')">
-              <SelectValue>{{ selectedCloseActionLabel }}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in closeActionOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="settings-control-row">
-          <Label for="appearance-theme">{{ t('外观') }}</Label>
-          <Select v-model="desktopSettings.theme">
-            <SelectTrigger id="appearance-theme" class="w-full" :aria-label="t('外观')">
-              <SelectValue>{{ selectedThemeLabel }}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in themeOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="settings-control-row">
-          <Label for="interface-language">{{ t('界面语言') }}</Label>
-          <Select v-model="desktopSettings.language">
-            <SelectTrigger id="interface-language" class="w-full" :aria-label="t('界面语言')">
-              <SelectValue>{{ selectedLanguageLabel }}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in languageOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="settings-control-row">
-          <Label for="check-updates-on-startup">{{ t('启动时检查更新') }}</Label>
-          <Checkbox id="check-updates-on-startup" v-model="desktopSettings.checkUpdatesOnStartup" />
-        </div>
-        <p class="settings-help">
-          {{ t('最小化始终保留播放。隐藏后可从 Windows 托盘或 macOS 菜单栏重新显示；托盘菜单中的“退出 Sonavi”会停止播放并退出进程。') }}
-        </p>
-      </fieldset>
-      <Button type="submit" :disabled="savingDesktop">
-        {{ t(savingDesktop ? '正在保存…' : '保存桌面设置') }}
-      </Button>
-    </form>
-
-    <fieldset class="diagnostics-card">
-      <legend>{{ t('检查更新') }}</legend>
-      <header>
-        <div>
-          <p>{{ t('当前版本：v{version}', { version: applicationInfo.version }) }}</p>
-        </div>
-        <Button variant="outline" :disabled="updates.status === 'checking' || openingDownload" @click="checkUpdates">
-          {{ t(updates.status === 'checking' ? '正在检查…' : '检查更新') }}
-        </Button>
-      </header>
-      <p v-if="updates.status !== 'idle'" class="settings-help" role="status">
-        <template v-if="updates.status === 'checking'">{{ t('正在查询公开发布版本…') }}</template>
-        <template v-else-if="updates.status === 'available'">{{ t('发现新版本：{version}', { version: updates.availableVersion }) }}</template>
-        <template v-else-if="updates.status === 'up-to-date'">{{ t('当前已是最新版本。') }}</template>
-        <template v-else>{{ t('检查更新失败，请检查网络或稍后重试。') }}</template>
-      </p>
-      <div v-if="updates.status === 'available'" class="flex flex-wrap gap-2">
-        <Button v-if="updates.downloadAvailable" :disabled="openingDownload" @click="openInstallerDownload">
-          {{ t(openingDownload ? '正在打开下载链接…' : '下载当前系统安装包') }}
-        </Button>
-        <Button variant="ghost" size="sm" @click="openReleaseListing">{{ t('查看发布页') }}</Button>
-      </div>
-    </fieldset>
-
-    <form v-if="settings" class="settings-form" @submit.prevent="saveSettings">
-      <fieldset>
-        <legend>{{ t('播放策略') }}</legend>
-        <div class="settings-control-row">
-          <Label for="playback-mode">{{ t('模式') }}</Label>
-          <Select v-model="settings.playback.mode">
-            <SelectTrigger id="playback-mode" class="w-full" :aria-label="t('播放模式')">
-              <SelectValue>{{ selectedPlaybackModeLabel }}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in playbackModeOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="settings-control-row">
-          <Label for="max-bitrate">{{ t('转码最高码率') }}</Label>
-          <Select v-model="settings.playback.maxBitRate">
-            <SelectTrigger id="max-bitrate" class="w-full" :aria-label="t('转码最高码率')">
-              <SelectValue>{{ selectedBitRateLabel }}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in bitRateOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <p class="settings-help">
-          {{ t('自动模式的原始音频若发生浏览器解码错误，只尝试一次兼容转码；不会无限重试。') }}
-        </p>
-      </fieldset>
-
-      <fieldset>
-        <legend>{{ t('网络代理') }}</legend>
-        <div class="settings-control-row">
-          <Label for="proxy-mode">{{ t('模式') }}</Label>
-          <Select v-model="settings.proxy.mode">
-            <SelectTrigger id="proxy-mode" class="w-full" :aria-label="t('代理模式')">
-              <SelectValue>{{ selectedProxyModeLabel }}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in proxyModeOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div v-if="settings.proxy.mode === 'manual'" class="settings-control-row">
-          <Label for="manual-proxy-url">{{ t('代理地址') }}</Label>
-          <Input
-            id="manual-proxy-url"
-            :model-value="settings.proxy.manualUrl ?? ''"
-            type="text"
-            required
-            placeholder="http://127.0.0.1:7890"
-            autocomplete="off"
-            spellcheck="false"
-            @update:model-value="settings.proxy.manualUrl = String($event).trim()"
-          />
-        </div>
-        <p class="settings-help">
-          {{ t('API、封面和音频共用此策略。切换代理会关闭旧连接；失败时不会静默改为直连。') }}
-        </p>
-      </fieldset>
-
-      <Button type="submit" :disabled="saving">{{ t(saving ? '正在保存…' : '保存播放与网络设置') }}</Button>
-    </form>
-
-    <fieldset class="diagnostics-card">
-      <legend>{{ t('连接诊断') }}</legend>
-      <header>
-        <div>
-          <p>{{ t('仅记录阶段、端点名、状态、类型、分类、耗时与脱敏后的错误文本，不记录 URL、账号、token、资源 ID 或响应正文。') }}</p>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" @click="refreshDiagnostics">{{ t('刷新') }}</Button>
-          <Button variant="ghost" size="sm" @click="exportDiagnostics">{{ t('导出') }}</Button>
-        </div>
-      </header>
-      <p v-if="diagnostics.length === 0" class="settings-help">{{ t('暂无请求记录；使用音乐库或播放后再刷新。') }}</p>
-      <ol v-else class="diagnostics-list">
-        <li v-for="entry in diagnostics.slice(0, 20)" :key="entry.id">
-          <strong>{{ stageLabels[entry.stage] }}</strong>
-          <span>
-            {{ entry.event || entry.operation || '—' }}<template v-if="entry.requestContext"> · {{ entry.requestContext }}</template><template v-if="entry.attempt"> · {{ t('第 {attempt} 次', { attempt: entry.attempt }) }}</template> · {{ entry.status ?? '—' }} · {{ entry.contentType || t('无类型') }} · {{ entry.durationMs }} ms<template v-if="entry.queueMs !== undefined"> · {{ t('排队 {duration} ms', { duration: entry.queueMs }) }}</template><template v-if="entry.upstreamMs !== undefined"> · {{ t('上游 {duration} ms', { duration: entry.upstreamMs }) }}</template><template v-if="entry.responseHeadersMs !== undefined"> · {{ t('响应头 {duration} ms', { duration: entry.responseHeadersMs }) }}</template><template v-if="entry.responseBytes !== undefined"> · {{ t('已读 {size}', { size: formatBytes(entry.responseBytes) }) }}</template>
-          </span>
-          <span>{{ entry.errorCategory }} · {{ t(entry.recommendation) }}</span>
-          <span v-if="entry.errorDetail">{{ entry.errorName || 'Error' }}: {{ t(entry.errorDetail) }}</span>
-        </li>
-      </ol>
-    </fieldset>
-
-    <fieldset class="diagnostics-card">
-      <legend>{{ t('封面缓存') }}</legend>
-      <header>
-        <div>
-          <p>{{ t('按账号隔离、最近最少使用淘汰，单账号上限 128 MiB；不缓存音频，不提供离线下载。') }}</p>
-        </div>
-        <Button variant="outline" size="sm" :disabled="clearingCache" @click="requestClearCache">
-          {{ t(clearingCache ? '正在清理…' : '清空当前账号缓存') }}
-        </Button>
-      </header>
-      <p v-if="cacheInfo" class="settings-help">
-        {{ t('{count} 项', { count: cacheInfo.itemCount }) }} · {{ formatBytes(cacheInfo.totalBytes) }} / {{ formatBytes(cacheInfo.maxBytes) }}
-      </p>
-    </fieldset>
-
-    <fieldset class="diagnostics-card">
-      <legend>{{ t('应用恢复') }}</legend>
-      <header>
-        <div>
-          <p>{{ t('界面或播放状态异常时，可关闭当前进程并重新打开 Sonavi。当前队列会按既有退出流程保存，并在重启后以暂停状态恢复；若整个应用已无法响应，仍需使用系统强制退出。') }}</p>
-        </div>
-        <Button variant="outline" :disabled="restarting" @click="restartConfirmationOpen = true">
-          {{ t(restarting ? '正在重启…' : '重启 Sonavi') }}
-        </Button>
-      </header>
-    </fieldset>
-
-    <p v-if="statusMessage" class="settings-status" role="status">{{ statusMessage }}</p>
-    <div class="settings-danger-bar">
-      <Button variant="outline" @click="disconnectConfirmationOpen = true">{{ t('断开连接') }}</Button>
-      <Button variant="ghost" @click="emit('forget')">{{ t('退出并忘记账号') }}</Button>
     </div>
 
     <ConfirmationDialog

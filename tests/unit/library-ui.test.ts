@@ -199,15 +199,12 @@ describe('P05 音乐库界面', () => {
     await album?.trigger('click')
     await flushPromises()
     expect(workspace.scrollTop).toBe(0)
-    expect(wrapper.text()).toContain('专辑详情')
-    expect(wrapper.find('.album-detail-page').exists()).toBe(true)
-    expect(wrapper.get('.album-track-list').attributes()).toMatchObject({
-      'aria-label': '歌曲列表',
-      tabindex: '0'
-    })
+    expect(wrapper.find('.detail-hero').exists()).toBe(true)
+    expect(wrapper.get('.detail-hero-title').text()).toBe('恢复位置专辑')
+    expect(wrapper.get('.track-table').attributes('aria-label')).toBe('歌曲列表')
     const favoriteAlbum = wrapper.get('button[aria-label="收藏 恢复位置专辑"]')
-    expect(favoriteAlbum.text()).toBe('收藏专辑')
-    expect(favoriteAlbum.find('svg').exists()).toBe(false)
+    expect(favoriteAlbum.text()).toContain('收藏专辑')
+    expect(favoriteAlbum.find('svg').exists()).toBe(true)
     expect(wrapper.get('button[aria-label="收藏 内部滚动歌曲"]').find('svg').exists()).toBe(true)
 
     const back = wrapper.findAll('button').find((button) => button.text() === '返回')
@@ -341,8 +338,8 @@ describe('P05 音乐库界面', () => {
     expect(reopened.text()).toContain('缓存专辑')
     expect(listAlbums).toHaveBeenCalledOnce()
 
-    const refresh = reopened.findAll('button').find((button) => button.text() === '刷新')
-    await refresh?.trigger('click')
+    const refresh = reopened.get('button[aria-label="刷新"]')
+    await refresh.trigger('click')
     await flushPromises()
     expect(listAlbums).toHaveBeenCalledTimes(2)
     expect(listAlbums).toHaveBeenLastCalledWith(expect.objectContaining({

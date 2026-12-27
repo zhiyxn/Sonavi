@@ -440,7 +440,8 @@ describe('P04 播放队列', () => {
     )
     player.stop()
     await wrapper.vm.$nextTick()
-    expect(wrapper.get('.album-placeholder').text()).toBe('S')
+    expect(wrapper.find('.album-placeholder img').exists()).toBe(false)
+    expect(wrapper.find('.album-placeholder svg').exists()).toBe(true)
   })
 
   it('播放器区分源歌曲格式与实际播放模式', async () => {

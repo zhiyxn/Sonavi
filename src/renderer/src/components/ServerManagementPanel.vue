@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { Plus } from '@lucide/vue'
 import type {
   ConnectionSuccessResult,
   SavedConnectionProfile
@@ -77,13 +78,16 @@ onMounted(() => { void refreshProfiles() })
 
 <template>
   <section class="server-management" aria-labelledby="server-management-title">
-    <header class="server-management-header">
-      <div>
-        <p class="eyebrow">SERVERS</p>
-        <h1 id="server-management-title">{{ t('服务器管理') }}</h1>
-        <p>{{ t('保存最多 20 个系统加密账号，并在同一个播放宿主中安全切换。') }}</p>
+    <header class="echobox-topbar">
+      <div class="topbar-leading">
+        <h1 id="server-management-title" class="topbar-title">{{ t('服务器管理') }}</h1>
       </div>
-      <Button :disabled="props.busy" @click="emit('add')">{{ t('添加服务器') }}</Button>
+      <div class="topbar-actions">
+        <Button size="sm" :disabled="props.busy" @click="emit('add')">
+          <Plus :size="15" aria-hidden="true" />
+          <span>{{ t('添加服务器') }}</span>
+        </Button>
+      </div>
     </header>
 
     <section class="current-server" aria-labelledby="current-server-title">

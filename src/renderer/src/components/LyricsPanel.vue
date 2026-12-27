@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref, watch } from 'vue'
+import { Music, X } from '@lucide/vue'
 import { useErrorToast } from '../lib/notifications'
 import { getLyrics } from '../services/playback'
 import { usePlayerStore } from '../stores/player'
@@ -94,11 +95,29 @@ function variantLabel(index: number): string {
 <template>
   <section id="player-lyrics" class="lyrics-panel" aria-labelledby="lyrics-title">
     <header>
-      <div class="min-w-0">
-        <h2 id="lyrics-title">{{ t('歌词') }}</h2>
-        <p class="truncate">{{ player.track?.title ?? t('未选择歌曲') }} · {{ player.track?.artist }}</p>
+      <div class="lyrics-header-track">
+        <img
+          v-if="player.track?.coverUrl"
+          :src="player.track.coverUrl"
+          alt=""
+          aria-hidden="true"
+          class="lyrics-header-cover"
+        />
+        <span
+          v-else
+          class="lyrics-header-cover grid place-items-center text-[var(--sonavi-accent)]"
+          aria-hidden="true"
+        >
+          <Music :size="16" />
+        </span>
+        <div class="min-w-0">
+          <h2 id="lyrics-title">{{ t('歌词') }}</h2>
+          <p class="truncate">{{ player.track?.title ?? t('未选择歌曲') }} · {{ player.track?.artist }}</p>
+        </div>
       </div>
-      <Button variant="ghost" size="sm" @click="emit('close')">{{ t('关闭') }}</Button>
+      <Button variant="ghost" size="icon-sm" :aria-label="t('关闭')" @click="emit('close')">
+        <X :size="16" aria-hidden="true" />
+      </Button>
     </header>
 
     <div v-if="lyricsQuery.isPending.value" class="lyrics-message" role="status">

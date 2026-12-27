@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref } from 'vue'
-import { Search } from '@lucide/vue'
+import { ChevronLeft, Disc3, Heart, Mic2, Play, RefreshCw, Search } from '@lucide/vue'
 import type { ArtistSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
 import { useErrorToast } from '../lib/notifications'
@@ -35,7 +35,7 @@ const { pendingKey, toggleStarred } = useStarredMutation(() => props.sessionId)
 const input = ref('')
 const submittedQuery = ref('')
 const page = ref(1)
-const searchForm = ref<HTMLElement | null>(null)
+const pageRoot = ref<HTMLElement | null>(null)
 const PAGE_SIZE = 50
 
 const artistsQuery = useQuery({
@@ -122,73 +122,73 @@ async function updatePage(next: number): Promise<void> {
   if (nextPage === page.value || artistsQuery.isFetching.value) return
   page.value = nextPage
   await nextTick()
-  searchForm.value?.scrollIntoView?.({ block: 'start' })
+  pageRoot.value?.scrollIntoView?.({ block: 'start' })
 }
 </script>
 
 <template>
-  <section class="artists-page min-h-full" aria-labelledby="artists-title">
-    <div class="artists-page-header">
-      <div class="min-w-0">
-        <p class="eyebrow">ARTISTS</p>
-        <h1 id="artists-title" class="truncate">
-          {{ selectedArtistId ? (artistQuery.data.value?.name ?? t('艺术家详情')) : t('艺术家') }}
-        </h1>
-        <p class="page-subtitle">{{ t('按服务器分页浏览') }}</p>
-      </div>
-      <div class="page-actions">
-        <Button
-          variant="outline"
-          :disabled="selectedArtistId ? artistQuery.isFetching.value : artistsQuery.isFetching.value"
-          @click="refreshCurrentView"
-        >
-          {{
-            (selectedArtistId ? artistQuery.isFetching.value : artistsQuery.isFetching.value)
-              ? t('正在刷新…')
-              : t('刷新')
-          }}
-        </Button>
-        <Button
-          v-if="selectedArtistId && artistQuery.data.value"
-          variant="outline"
-          :disabled="pendingKey === `artist:${artistQuery.data.value.id}`"
-          :aria-label="t(artistQuery.data.value.starred ? '取消收藏 {title}' : '收藏 {title}', { title: artistQuery.data.value.name })"
-          :aria-pressed="artistQuery.data.value.starred"
-          @click="toggleStarred('artist', artistQuery.data.value.id, !artistQuery.data.value.starred)"
-        >
-          {{ t(artistQuery.data.value.starred ? '取消收藏' : '收藏艺术家') }}
-        </Button>
+  <section ref="pageRoot" class="artists-page min-h-full" aria-labelledby="artists-title">
+    <header class="echobox-topbar">
+      <div class="topbar-leading">
         <Button
           v-if="selectedArtistId"
-          variant="outline"
+          variant="ghost"
+          size="sm"
           @click="emit('update:selectedArtistId', null)"
         >
-          {{ t('返回') }}
+          <ChevronLeft :size="16" aria-hidden="true" />
+          <span>{{ t('返回') }}</span>
+        </Button>
+        <h1 id="artists-title" class="topbar-title">
+          {{ selectedArtistId ? (artistQuery.data.value?.name ?? t('艺术家详情')) : t('艺术家') }}
+        </h1>
+        <span v-if="!selectedArtistId && artists.length > 0" class="topbar-meta">
+          {{ t('第 {page} 页', { page }) }}
+        </span>
+      </div>
+
+      <div class="topbar-actions">
+        <form
+          v-if="!selectedArtistId && artistListEnabled"
+          class="topbar-search artists-search-form"
+          role="search"
+          @submit.prevent="submitSearch"
+        >
+          <Search :size="15" class="topbar-search-icon" aria-hidden="true" />
+          <label class="sr-only" for="artist-search-input">{{ t('搜索艺术家') }}</label>
+          <Input
+            id="artist-search-input"
+            v-model="input"
+            type="search"
+            maxlength="200"
+            autocomplete="off"
+            :placeholder="t('搜索艺术家')"
+            @keydown.enter="handleSearchEnter"
+          />
+          <button
+            type="submit"
+            class="topbar-search-submit"
+            :aria-label="t('搜索')"
+          >
+            <Search :size="13" aria-hidden="true" />
+          </button>
+        </form>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :disabled="selectedArtistId ? artistQuery.isFetching.value : artistsQuery.isFetching.value"
+          :aria-label="t('刷新')"
+          :title="t('刷新')"
+          @click="refreshCurrentView"
+        >
+          <RefreshCw
+            :size="16"
+            :class="{ 'icon-spin': selectedArtistId ? artistQuery.isFetching.value : artistsQuery.isFetching.value }"
+            aria-hidden="true"
+          />
         </Button>
       </div>
-    </div>
-
-    <form
-      v-if="!selectedArtistId && artistListEnabled"
-      ref="searchForm"
-      class="search-form search-form-sticky artists-search-form"
-      role="search"
-      @submit.prevent="submitSearch"
-    >
-      <label class="search-field has-icon">
-        <Search :size="16" class="search-field-icon" aria-hidden="true" />
-        <span class="sr-only">{{ t('搜索艺术家') }}</span>
-        <Input
-          v-model="input"
-          type="search"
-          maxlength="200"
-          autocomplete="off"
-          :placeholder="t('搜索艺术家')"
-          @keydown.enter="handleSearchEnter"
-        />
-      </label>
-      <Button type="submit">{{ t('搜索') }}</Button>
-    </form>
+    </header>
 
     <template v-if="selectedArtistId">
       <p v-if="artistQuery.isPending.value" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取艺术家…') }}</p>
@@ -201,30 +201,47 @@ async function updatePage(next: number): Promise<void> {
         <Button class="mt-4" size="sm" @click="artistQuery.refetch()">{{ t('重试') }}</Button>
       </div>
       <div v-else-if="artistQuery.data.value">
-        <div class="mb-7 flex items-center gap-5 rounded-[var(--sonavi-card-radius)] border border-[var(--sonavi-border)] bg-[var(--sonavi-raised)] p-5 shadow-[var(--sonavi-shadow-xs)]">
-          <img
-            v-if="artistQuery.data.value.coverUrl"
-            :src="artistQuery.data.value.coverUrl"
-            :alt="t('{name} 封面', { name: artistQuery.data.value.name })"
-            class="h-24 w-24 rounded-full border border-[var(--sonavi-border-subtle)] bg-[var(--sonavi-subtle)] object-cover shadow-[var(--sonavi-shadow-cover)]"
-          />
-          <div
-            v-else
-            class="grid h-24 w-24 place-items-center rounded-full bg-[var(--sonavi-accent-subtle)] text-2xl font-semibold text-[var(--sonavi-accent)]"
-            aria-hidden="true"
-          >
-            {{ artistQuery.data.value.name.trim().slice(0, 1).toLocaleUpperCase() || '·' }}
+        <section class="detail-hero detail-hero-compact">
+          <div class="detail-hero-cover is-round">
+            <img
+              v-if="artistQuery.data.value.coverUrl"
+              :src="artistQuery.data.value.coverUrl"
+              :alt="t('{name} 封面', { name: artistQuery.data.value.name })"
+            />
+            <span v-else class="artist-monogram" aria-hidden="true">
+              {{ artistQuery.data.value.name.trim().slice(0, 1).toLocaleUpperCase() || '·' }}
+            </span>
           </div>
-          <div class="min-w-0">
-            <p class="text-lg font-semibold tracking-[-0.02em]">{{ artistQuery.data.value.name }}</p>
-            <p class="mt-1 text-sm text-sonavi-muted">
+          <div class="detail-hero-body">
+            <span class="detail-hero-kicker">{{ t('艺术家') }}</span>
+            <h2 class="detail-hero-title">{{ artistQuery.data.value.name }}</h2>
+            <p class="detail-hero-stats">
               {{ t('{count} 张专辑', { count: artistQuery.data.value.albumCount }) }}
             </p>
+            <div class="detail-hero-actions">
+              <Button
+                variant="outline"
+                :disabled="pendingKey === `artist:${artistQuery.data.value.id}`"
+                :aria-label="t(artistQuery.data.value.starred ? '取消收藏 {title}' : '收藏 {title}', { title: artistQuery.data.value.name })"
+                :aria-pressed="artistQuery.data.value.starred"
+                @click="toggleStarred('artist', artistQuery.data.value.id, !artistQuery.data.value.starred)"
+              >
+                <Heart
+                  :size="15"
+                  :fill="artistQuery.data.value.starred ? 'currentColor' : 'none'"
+                  :class="{ 'text-[var(--sonavi-accent)]': artistQuery.data.value.starred }"
+                  aria-hidden="true"
+                />
+                <span>{{ t(artistQuery.data.value.starred ? '已收藏' : '收藏艺术家') }}</span>
+              </Button>
+            </div>
           </div>
+        </section>
+
+        <div v-if="artistQuery.data.value.albums.length === 0" class="empty-state">
+          <span class="empty-state-icon" aria-hidden="true"><Disc3 :size="24" /></span>
+          <p>{{ t('该艺术家暂无专辑。') }}</p>
         </div>
-        <p v-if="artistQuery.data.value.albums.length === 0" class="text-sm text-sonavi-muted">
-          {{ t('该艺术家暂无专辑。') }}
-        </p>
         <div v-else class="album-grid">
           <button
             v-for="album in artistQuery.data.value.albums"
@@ -238,10 +255,15 @@ async function updatePage(next: number): Promise<void> {
                 v-if="album.coverUrl"
                 :src="album.coverUrl"
                 :alt="t('{name} 封面', { name: album.name })"
-                image-class="album-cover-image"
-                placeholder-class="album-cover-placeholder"
+                image-class="aspect-square w-full rounded-xl bg-sonavi-border object-cover"
+                placeholder-class="aspect-square rounded-xl bg-sonavi-border"
               />
-              <span v-else class="album-cover-placeholder" aria-hidden="true" />
+              <span v-else class="album-cover-placeholder" aria-hidden="true">
+                <Disc3 :size="36" />
+              </span>
+              <span class="album-card-art-overlay" aria-hidden="true">
+                <Play :size="15" fill="currentColor" class="translate-x-[1px]" />
+              </span>
             </span>
             <strong>{{ album.name }}</strong>
             <small class="album-card-meta">
@@ -263,9 +285,10 @@ async function updatePage(next: number): Promise<void> {
         <p>{{ t(artistsQuery.error.value?.message ?? '艺术家列表加载失败。') }}</p>
         <Button class="mt-4" size="sm" @click="artistsQuery.refetch()">{{ t('重试') }}</Button>
       </div>
-      <p v-else-if="artists.length === 0" class="text-sm text-sonavi-muted">
-        {{ submittedQuery ? t('没有找到“{query}”的艺术家。', { query: submittedQuery }) : t('音乐库中暂无艺术家。') }}
-      </p>
+      <div v-else-if="artists.length === 0" class="empty-state">
+        <span class="empty-state-icon" aria-hidden="true"><Mic2 :size="24" /></span>
+        <p>{{ submittedQuery ? t('没有找到“{query}”的艺术家。', { query: submittedQuery }) : t('音乐库中暂无艺术家。') }}</p>
+      </div>
       <ArtistList
         v-else
         :artists="artists"
@@ -299,7 +322,7 @@ async function updatePage(next: number): Promise<void> {
             <PaginationNext :aria-label="t('艺术家下一页')" />
           </PaginationContent>
         </Pagination>
-        <p class="settings-help text-center">
+        <p class="text-center text-xs text-sonavi-muted">
           {{ submittedQuery
             ? t('“{query}” · 第 {page} 页 · 本页 {count} 位艺术家', { query: submittedQuery, page, count: artists.length })
             : t('第 {page} 页 · 本页 {count} 位艺术家', { page, count: artists.length }) }}

@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Captions,
   ListMusic,
+  Music,
   Pause,
   Play,
   Repeat,
@@ -19,6 +20,7 @@ import { usePlayerStore } from '../stores/player'
 import { Button } from './ui/button'
 import { Slider } from './ui/slider'
 import LyricsPanel from './LyricsPanel.vue'
+import { formatDuration } from '../lib/format'
 import { t } from '../i18n'
 
 const player = usePlayerStore()
@@ -70,11 +72,12 @@ const streamNote = computed(() => {
     : t('{format} · 原始音频', { format: sourceFormat })
 })
 
-function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
-  const minutes = Math.floor(seconds / 60)
-  return `${minutes}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`
-}
+const transientStateLabel = computed(() => {
+  if (player.state === 'loading' || player.state === 'buffering' || player.state === 'seeking') {
+    return t(stateLabels[player.state])
+  }
+  return ''
+})
 
 const progressModelValue = computed(() => [seekPreview.value ?? player.currentTime])
 
@@ -182,8 +185,14 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
             :aria-label="t('播放队列中的 {title}', { title: entry.track.title })"
             @click="player.playQueueEntry(entry.queueEntryId)"
           >
-            <strong>{{ entry.track.title }}</strong>
-            <span>{{ entry.track.artist }}</span>
+            <span class="queue-track-thumb" aria-hidden="true">
+              <img v-if="entry.track.coverUrl" :src="entry.track.coverUrl" alt="" />
+              <Music v-else :size="15" />
+            </span>
+            <span class="queue-track-copy">
+              <strong>{{ entry.track.title }}</strong>
+              <span>{{ entry.track.artist }}</span>
+            </span>
           </button>
           <div class="queue-actions">
             <Button
@@ -193,7 +202,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
               :aria-label="t('上移 {title}', { title: entry.track.title })"
               @click="player.moveQueueEntry(entry.queueEntryId, index - 1)"
             >
-              <ChevronUp :size="15" aria-hidden="true" />
+              <ChevronUp :size="14" aria-hidden="true" />
             </Button>
             <Button
               variant="ghost"
@@ -202,7 +211,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
               :aria-label="t('下移 {title}', { title: entry.track.title })"
               @click="player.moveQueueEntry(entry.queueEntryId, index + 1)"
             >
-              <ChevronDown :size="15" aria-hidden="true" />
+              <ChevronDown :size="14" aria-hidden="true" />
             </Button>
             <Button
               variant="ghost"
@@ -210,13 +219,15 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
               :aria-label="t('从队列移除 {title}', { title: entry.track.title })"
               @click="player.removeQueueEntry(entry.queueEntryId)"
             >
-              <Trash2 :size="15" aria-hidden="true" />
+              <Trash2 :size="14" aria-hidden="true" />
             </Button>
           </div>
         </li>
       </ol>
     </section>
+
     <LyricsPanel v-if="lyricsOpen" @close="lyricsOpen = false" />
+
     <div class="player-track">
       <div class="album-placeholder">
         <img
@@ -225,24 +236,29 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
           alt=""
           aria-hidden="true"
         />
-        <span v-else aria-hidden="true">{{ player.track ? '♪' : 'S' }}</span>
+        <Music v-else :size="18" aria-hidden="true" />
       </div>
       <div class="player-track-details min-w-0">
         <strong class="block truncate">{{ player.track?.title ?? t('选择歌曲开始播放') }}</strong>
-        <span class="block truncate">{{ player.track?.artist ?? 'Sonavi AudioEngine' }}</span>
+        <span class="block truncate">{{ player.track?.artist ?? 'Sonavi' }}</span>
         <div v-if="player.errorMessage" class="player-error-row" role="alert">
-          <span class="player-error">{{ t(player.errorMessage) }}</span>
+          <span class="player-error truncate">{{ t(player.errorMessage) }}</span>
           <Button variant="ghost" size="sm" @click="player.retry">{{ t('重试播放') }}</Button>
         </div>
-        <span
-          v-else-if="player.track"
-          class="player-stream-note"
-          :title="t('{stream}。{reason}', { stream: streamNote, reason: t(player.track.playback.reason) })"
-        >
-          {{ streamNote }}
-        </span>
+        <div v-else-if="player.track" class="player-meta-line">
+          <span
+            class="player-stream-note"
+            :title="t('{stream}。{reason}', { stream: streamNote, reason: t(player.track.playback.reason) })"
+          >
+            {{ streamNote }}
+          </span>
+          <span v-if="transientStateLabel" class="player-status-dot" role="status">
+            {{ transientStateLabel }}
+          </span>
+        </div>
       </div>
     </div>
+
     <div class="player-controls">
       <div class="player-transport">
         <Button
@@ -271,8 +287,8 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
           :aria-label="t(player.isPlaying ? '暂停' : '继续播放')"
           @click="player.toggle"
         >
-          <Pause v-if="player.isPlaying" :size="17" aria-hidden="true" />
-          <Play v-else :size="17" class="translate-x-[1px]" aria-hidden="true" />
+          <Pause v-if="player.isPlaying" :size="16" aria-hidden="true" />
+          <Play v-else :size="16" class="translate-x-[1px]" aria-hidden="true" />
         </Button>
         <Button
           variant="ghost"
@@ -295,7 +311,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
         </Button>
       </div>
       <div class="player-timeline">
-        <span class="player-time">{{ formatTime(player.currentTime) }}</span>
+        <span class="player-time">{{ formatDuration(player.currentTime) }}</span>
         <Slider
           class="player-progress-slider"
           :aria-label="t('播放进度')"
@@ -308,10 +324,12 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
           @update:model-value="onSeekPreview"
           @value-commit="onSeek"
         />
-        <span class="player-time">{{ formatTime(player.duration) }}</span>
+        <span class="player-time">{{ formatDuration(player.duration) }}</span>
       </div>
     </div>
+
     <div class="player-utilities">
+      <span class="sr-only" role="status">{{ t(stateLabels[player.state]) }}</span>
       <div class="player-volume-group">
         <Volume2 :size="15" class="player-volume-icon" aria-hidden="true" />
         <Slider
@@ -324,7 +342,6 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
           @update:model-value="onVolume"
         />
       </div>
-      <span class="phase-pill" :data-phase="player.state" role="status">{{ t(stateLabels[player.state]) }}</span>
       <Button
         variant="ghost"
         size="icon-sm"

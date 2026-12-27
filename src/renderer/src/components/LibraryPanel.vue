@@ -1,9 +1,20 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { computed, nextTick, ref } from 'vue'
-import { Heart, Search } from '@lucide/vue'
+import {
+  ChevronLeft,
+  Disc3,
+  Heart,
+  ListPlus,
+  Play,
+  RefreshCw,
+  Search,
+  Shuffle,
+  Volume2
+} from '@lucide/vue'
 import type { AlbumListType, AlbumSummary, TrackSummary } from '../../../shared/library'
 import { useStarredMutation } from '../composables/use-starred-mutation'
+import { formatAlbumRuntime, formatDuration } from '../lib/format'
 import { useErrorToast } from '../lib/notifications'
 import { getAlbum, listAlbums, searchLibrary } from '../services/library'
 import { usePlayerStore } from '../stores/player'
@@ -140,6 +151,13 @@ const albumQuery = useQuery({
   refetchOnWindowFocus: false
 })
 
+const albumRuntime = computed(() => {
+  const album = albumQuery.data.value
+  if (!album) return ''
+  const total = album.duration || album.tracks.reduce((sum, item) => sum + (item.duration || 0), 0)
+  return formatAlbumRuntime(total)
+})
+
 useErrorToast(
   () => listIsError.value
     ? (listError.value?.message ?? '音乐库加载失败。')
@@ -236,6 +254,30 @@ function playTrack(track: TrackSummary): void {
   )
 }
 
+function playAllTracks(): void {
+  const tracks = albumQuery.data.value?.tracks ?? []
+  if (tracks.length === 0) return
+  void player.replaceQueue(
+    tracks,
+    0,
+    { sessionId: props.sessionId, serverId: props.serverId, accountId: props.sessionId },
+    true
+  )
+}
+
+function shuffleAllTracks(): void {
+  const tracks = albumQuery.data.value?.tracks ?? []
+  if (tracks.length === 0) return
+  if (player.playbackOrder !== 'shuffle') player.togglePlaybackOrder()
+  const startIndex = Math.floor(Math.random() * tracks.length)
+  void player.replaceQueue(
+    tracks,
+    startIndex,
+    { sessionId: props.sessionId, serverId: props.serverId, accountId: props.sessionId },
+    true
+  )
+}
+
 function appendTrack(track: TrackSummary): void {
   player.appendToQueue(
     [track],
@@ -247,69 +289,70 @@ function appendTrack(track: TrackSummary): void {
 <template>
   <section
     ref="libraryRoot"
-    :class="selectedAlbumId ? 'album-detail-page' : 'min-h-full'"
+    class="min-h-full"
     aria-labelledby="library-title"
   >
-    <div class="library-page-header">
-      <div class="min-w-0">
-        <p class="eyebrow">LIBRARY</p>
-        <h1 id="library-title" class="truncate">
-          {{ selectedAlbumId ? t('专辑详情') : title }}
-        </h1>
-        <p class="page-subtitle">{{ serverName }} · {{ t('真实 OpenSubsonic 数据') }}</p>
-      </div>
-      <div class="page-actions">
-        <Button
-          variant="outline"
-          :disabled="selectedAlbumId ? albumQuery.isFetching.value : listFetching"
-          @click="refreshCurrentView"
-        >
-          {{
-            (selectedAlbumId ? albumQuery.isFetching.value : listFetching)
-              ? t('正在刷新…')
-              : t('刷新')
-          }}
-        </Button>
-        <Button
-          v-if="selectedAlbumId && albumQuery.data.value"
-          variant="outline"
-          :disabled="pendingKey === `album:${albumQuery.data.value.id}`"
-          :aria-label="t(albumQuery.data.value.starred ? '取消收藏 {title}' : '收藏 {title}', { title: albumQuery.data.value.name })"
-          :aria-pressed="albumQuery.data.value.starred"
-          @click="toggleStarred('album', albumQuery.data.value.id, !albumQuery.data.value.starred)"
-        >
-          {{ t(albumQuery.data.value.starred ? '取消收藏专辑' : '收藏专辑') }}
-        </Button>
+    <header class="echobox-topbar">
+      <div class="topbar-leading">
         <Button
           v-if="selectedAlbumId"
-          variant="outline"
+          variant="ghost"
+          size="sm"
           @click="returnToAlbumList"
         >
-          {{ t('返回') }}
+          <ChevronLeft :size="16" aria-hidden="true" />
+          <span>{{ t('返回') }}</span>
+        </Button>
+        <h1 id="library-title" class="topbar-title">
+          {{ selectedAlbumId ? (albumQuery.data.value?.name ?? t('专辑详情')) : title }}
+        </h1>
+        <span v-if="!selectedAlbumId && albums.length > 0" class="topbar-meta">
+          {{ t('第 {page} 页', { page: currentPage }) }}
+        </span>
+      </div>
+
+      <div class="topbar-actions">
+        <form
+          v-if="!selectedAlbumId && albumListEnabled"
+          class="topbar-search"
+          role="search"
+          @submit.prevent="submitSearch"
+        >
+          <Search :size="15" class="topbar-search-icon" aria-hidden="true" />
+          <label class="sr-only" for="album-search-input">{{ t('搜索专辑') }}</label>
+          <Input
+            id="album-search-input"
+            v-model="searchInput"
+            type="search"
+            maxlength="200"
+            autocomplete="off"
+            :placeholder="t('搜索专辑')"
+            @keydown.enter="handleSearchEnter"
+          />
+          <button
+            type="submit"
+            class="topbar-search-submit"
+            :aria-label="t('搜索')"
+          >
+            <Search :size="13" aria-hidden="true" />
+          </button>
+        </form>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :disabled="selectedAlbumId ? albumQuery.isFetching.value : listFetching"
+          :aria-label="t('刷新')"
+          :title="t('刷新')"
+          @click="refreshCurrentView"
+        >
+          <RefreshCw
+            :size="16"
+            :class="{ 'icon-spin': selectedAlbumId ? albumQuery.isFetching.value : listFetching }"
+            aria-hidden="true"
+          />
         </Button>
       </div>
-    </div>
-
-    <form
-      v-if="!selectedAlbumId && albumListEnabled"
-      class="search-form search-form-sticky"
-      role="search"
-      @submit.prevent="submitSearch"
-    >
-      <label class="search-field has-icon">
-        <Search :size="16" class="search-field-icon" aria-hidden="true" />
-        <span class="sr-only">{{ t('搜索专辑') }}</span>
-        <Input
-          v-model="searchInput"
-          type="search"
-          maxlength="200"
-          autocomplete="off"
-          :placeholder="t('搜索专辑')"
-          @keydown.enter="handleSearchEnter"
-        />
-      </label>
-      <Button type="submit">{{ t('搜索') }}</Button>
-    </form>
+    </header>
 
     <template v-if="selectedAlbumId">
       <p v-if="albumQuery.isPending.value" class="text-sm text-sonavi-muted" role="status">{{ t('正在读取专辑…') }}</p>
@@ -321,69 +364,144 @@ function appendTrack(track: TrackSummary): void {
         <p>{{ t(albumQuery.error.value?.message ?? '专辑详情加载失败。') }}</p>
         <Button class="mt-4" size="sm" @click="albumQuery.refetch()">{{ t('重试') }}</Button>
       </div>
-      <div v-else-if="albumQuery.data.value" class="album-detail-layout">
-        <div class="album-detail-summary">
-          <img
-            v-if="albumQuery.data.value.coverUrl"
-            :src="albumQuery.data.value.coverUrl"
-            :alt="t('{name} 封面', { name: albumQuery.data.value.name })"
-            class="album-detail-cover"
-          />
-          <div v-else class="album-detail-cover" aria-hidden="true" />
-          <div class="album-detail-meta">
-            <h2>{{ albumQuery.data.value.name }}</h2>
-            <p>{{ albumQuery.data.value.artist }}</p>
-            <p class="album-detail-stats">
-              {{ t('{count} 首歌曲', { count: albumQuery.data.value.tracks.length }) }}
-            </p>
+      <div v-else-if="albumQuery.data.value">
+        <section class="detail-hero">
+          <div class="detail-hero-cover">
+            <img
+              v-if="albumQuery.data.value.coverUrl"
+              :src="albumQuery.data.value.coverUrl"
+              :alt="t('{name} 封面', { name: albumQuery.data.value.name })"
+            />
+            <Disc3 v-else :size="56" aria-hidden="true" />
           </div>
-        </div>
 
-        <ol
-          class="album-track-list"
-          :aria-label="t('歌曲列表')"
-          tabindex="0"
-        >
-          <li
-            v-for="(track, index) in albumQuery.data.value.tracks"
-            :key="track.id"
-            class="album-track-row"
-          >
-            <span class="album-track-index">{{ track.track ?? index + 1 }}</span>
-            <span class="min-w-0">
-              <strong class="block truncate text-[13.5px] font-medium">{{ track.title }}</strong>
-              <small class="block truncate text-xs text-sonavi-muted">{{ track.artist }}</small>
-            </span>
-            <span class="track-row-actions">
+          <div class="detail-hero-body">
+            <span class="detail-hero-kicker">{{ t('专辑') }}</span>
+            <h2 class="detail-hero-title">{{ albumQuery.data.value.name }}</h2>
+            <p class="detail-hero-artist">{{ albumQuery.data.value.artist }}</p>
+            <p class="detail-hero-stats">
+              <template v-if="albumQuery.data.value.year">{{ albumQuery.data.value.year }} · </template>
+              {{ t('{count} 首歌曲', { count: albumQuery.data.value.tracks.length }) }}
+              <template v-if="albumRuntime"> · {{ albumRuntime }}</template>
+            </p>
+            <div class="detail-hero-actions">
               <Button
-                variant="ghost"
-                size="icon-sm"
-                :disabled="pendingKey === `track:${track.id}`"
-                :aria-label="t(track.starred ? '取消收藏 {title}' : '收藏 {title}', { title: track.title })"
-                :aria-pressed="track.starred"
-                @click="toggleStarred('track', track.id, !track.starred)"
+                :disabled="albumQuery.data.value.tracks.length === 0"
+                @click="playAllTracks"
               >
-                <Heart
-                  :size="16"
-                  :fill="track.starred ? 'currentColor' : 'none'"
-                  :class="{ 'text-[var(--sonavi-accent)]': track.starred }"
-                  aria-hidden="true"
-                />
+                <Play :size="15" fill="currentColor" aria-hidden="true" />
+                <span>{{ t('播放全部') }}</span>
               </Button>
               <Button
                 variant="outline"
-                size="sm"
-                :aria-label="t('加入队列 {title}', { title: track.title })"
-                @click="appendTrack(track)"
+                class="btn-soft-accent"
+                :disabled="albumQuery.data.value.tracks.length === 0"
+                @click="shuffleAllTracks"
               >
-                {{ t('加入队列') }}
+                <Shuffle :size="15" aria-hidden="true" />
+                <span>{{ t('随机播放') }}</span>
               </Button>
-              <Button size="sm" :aria-label="t('播放 {title}', { title: track.title })" @click="playTrack(track)">
-                {{ t('播放') }}
+              <Button
+                variant="outline"
+                :disabled="pendingKey === `album:${albumQuery.data.value.id}`"
+                :aria-label="t(albumQuery.data.value.starred ? '取消收藏 {title}' : '收藏 {title}', { title: albumQuery.data.value.name })"
+                :aria-pressed="albumQuery.data.value.starred"
+                @click="toggleStarred('album', albumQuery.data.value.id, !albumQuery.data.value.starred)"
+              >
+                <Heart
+                  :size="15"
+                  :fill="albumQuery.data.value.starred ? 'currentColor' : 'none'"
+                  :class="{ 'text-[var(--sonavi-accent)]': albumQuery.data.value.starred }"
+                  aria-hidden="true"
+                />
+                <span>{{ t(albumQuery.data.value.starred ? '已收藏' : '收藏专辑') }}</span>
               </Button>
-            </span>
-          </li>
-        </ol>
+            </div>
+          </div>
+        </section>
+
+        <div class="track-table-wrap">
+          <div class="track-table-header is-album" aria-hidden="true">
+            <span class="text-center">#</span>
+            <span>{{ t('标题') }}</span>
+            <span class="col-duration">{{ t('时长') }}</span>
+            <span />
+          </div>
+          <ol class="track-table" :aria-label="t('歌曲列表')">
+            <li
+              v-for="(track, index) in albumQuery.data.value.tracks"
+              :key="track.id"
+              class="track-row is-album"
+              :class="{ 'is-current': player.track?.id === track.id }"
+            >
+              <button
+                type="button"
+                class="track-index-btn"
+                :aria-label="t('播放 {title}', { title: track.title })"
+                @click="playTrack(track)"
+              >
+                <Volume2
+                  v-if="player.track?.id === track.id"
+                  :size="15"
+                  class="text-[var(--sonavi-accent)]"
+                  aria-hidden="true"
+                />
+                <template v-else>
+                  <span class="track-index-num">{{ track.track ?? index + 1 }}</span>
+                  <span class="track-play-icon" aria-hidden="true">
+                    <Play :size="14" fill="currentColor" />
+                  </span>
+                </template>
+              </button>
+
+              <button
+                type="button"
+                class="track-title-btn"
+                @click="playTrack(track)"
+              >
+                <span class="track-title-text">{{ track.title }}</span>
+                <span
+                  v-if="track.artist && track.artist !== albumQuery.data.value.artist"
+                  class="track-sub-text"
+                >
+                  {{ track.artist }}
+                </span>
+              </button>
+
+              <span class="track-duration-cell">{{ formatDuration(track.duration) }}</span>
+
+              <span class="track-actions-cell">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="track-action-subtle"
+                  :class="{ 'is-starred': track.starred }"
+                  :disabled="pendingKey === `track:${track.id}`"
+                  :aria-label="t(track.starred ? '取消收藏 {title}' : '收藏 {title}', { title: track.title })"
+                  :aria-pressed="track.starred"
+                  @click="toggleStarred('track', track.id, !track.starred)"
+                >
+                  <Heart
+                    :size="15"
+                    :fill="track.starred ? 'currentColor' : 'none'"
+                    :class="{ 'text-[var(--sonavi-accent)]': track.starred }"
+                    aria-hidden="true"
+                  />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="track-action-subtle"
+                  :aria-label="t('加入队列 {title}', { title: track.title })"
+                  :title="t('加入队列')"
+                  @click="appendTrack(track)"
+                >
+                  <ListPlus :size="16" aria-hidden="true" />
+                </Button>
+              </span>
+            </li>
+          </ol>
+        </div>
       </div>
     </template>
 
@@ -398,9 +516,10 @@ function appendTrack(track: TrackSummary): void {
     </div>
 
     <template v-else>
-      <p v-if="albums.length === 0" class="text-sm text-sonavi-muted">
-        {{ submittedQuery ? t('没有找到“{query}”的专辑。', { query: submittedQuery }) : t('音乐库中暂无专辑。') }}
-      </p>
+      <div v-if="albums.length === 0" class="empty-state">
+        <span class="empty-state-icon" aria-hidden="true"><Disc3 :size="24" /></span>
+        <p>{{ submittedQuery ? t('没有找到“{query}”的专辑。', { query: submittedQuery }) : t('音乐库中暂无专辑。') }}</p>
+      </div>
       <div v-else class="album-grid">
         <button
           v-for="album in albums"
@@ -417,7 +536,12 @@ function appendTrack(track: TrackSummary): void {
               image-class="aspect-square w-full rounded-xl bg-sonavi-border object-cover"
               placeholder-class="aspect-square rounded-xl bg-sonavi-border"
             />
-            <span v-else class="album-cover-placeholder" aria-hidden="true" />
+            <span v-else class="album-cover-placeholder" aria-hidden="true">
+              <Disc3 :size="36" />
+            </span>
+            <span class="album-card-art-overlay" aria-hidden="true">
+              <Play :size="15" fill="currentColor" class="translate-x-[1px]" />
+            </span>
           </span>
           <strong>{{ album.name }}</strong>
           <small class="album-card-meta">
@@ -426,7 +550,7 @@ function appendTrack(track: TrackSummary): void {
           </small>
         </button>
       </div>
-      <div v-if="albums.length > 0 || currentPage > 1" class="mt-8 space-y-3">
+      <div v-if="albums.length > 0 || currentPage > 1" class="search-pagination">
         <Pagination
           :page="currentPage"
           :items-per-page="ALBUM_PAGE_SIZE"

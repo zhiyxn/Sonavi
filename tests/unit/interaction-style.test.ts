@@ -69,31 +69,19 @@ describe('可点击控件样式', () => {
     expect(inputRule?.style.background).toBe('var(--sonavi-canvas)')
   })
 
-  it('专辑详情固定页面并只允许歌曲列表纵向滚动', () => {
-    const style = document.createElement('style')
-    style.textContent = baseCss
-    document.head.append(style)
-    const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[]
-    const workspaceRule = rules.find((rule) => rule.selectorText === '.workspace-album-detail')
-    const trackListRule = rules.find((rule) => rule.selectorText === '.album-track-list')
-
-    expect(workspaceRule?.style.overflow).toBe('hidden')
-    expect(trackListRule?.style.overflowY).toBe('auto')
-    expect(trackListRule?.style.overscrollBehavior).toBe('contain')
-  })
-
-  it('艺术家列表使用工作区自然滚动，页内搜索条统一吸顶并保留内容间距', () => {
+  it('EchoBox 顶栏吸顶且艺术家画廊使用工作区自然流滚动', () => {
     const style = document.createElement('style')
     style.textContent = baseCss
     document.head.append(style)
     const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[]
     const workspaceRule = rules.find((rule) => rule.selectorText === '.workspace-artists-list')
-    const stickySearchRule = rules.find((rule) => rule.selectorText === '.search-form-sticky')
+    const topbarRule = rules.find((rule) => rule.selectorText === '.echobox-topbar')
+    const galleryRule = rules.find((rule) => rule.selectorText === '.artist-gallery')
 
     expect(workspaceRule).toBeUndefined()
-    expect(stickySearchRule?.style.position).toBe('sticky')
-    expect(stickySearchRule?.style.top).toBe('12px')
-    expect(stickySearchRule?.style.marginBottom).toBe('32px')
+    expect(topbarRule?.style.position).toBe('sticky')
+    expect(topbarRule?.style.top).toBe('0px')
+    expect(galleryRule?.style.overflow).toBe('visible')
   })
 
   it('歌词保留滚动能力但隐藏会随自动定位闪动的视觉滚动条', () => {
