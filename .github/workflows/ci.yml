@@ -178,7 +178,8 @@ jobs:
 
       - name: Clean isolated Rust test artifacts
         if: always() && matrix.run-tests
-        run: node -e "require('node:fs').rmSync('src-tauri/target-test', { recursive: true, force: true })"
+        run: |
+          node -e "require('node:fs').rmSync('src-tauri/target-test', { recursive: true, force: true })"
 
       - name: Build Tauri release bundle
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --profile=release-ci
