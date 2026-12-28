@@ -627,3 +627,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 变更：`.github/workflows/ci.yml` 将 `concurrency.group` 按 `${{ github.event_name }}` 隔离并仅在 `pull_request` 自动取消旧运行，普通 `push main` 仅运行 `ubuntu-24.04` 前端检查不再抢占 `macos-15`；`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 将打包前 `cargo test` 合并到对应平台的 `bundle` / `build` job 同机执行（使用独立 `src-tauri/target-test` 并在测试后清理，保持 `release-ci` 缓存纯净），使单次打包/发布对 `macos-15` 与 `windows-2025` 的并发需求从 2 台降至 1 台。
 - 验证：逐行核对 YAML 缩进与无制表符检查、`git diff --check` 通过；本轮未创建提交、未推送。
 - 未验证与下一入口：需提交并推送后在远端 GitHub Actions 实测排队与三平台打包耗时/稳定性。
+
+## `v0.2.2` 发布（2026-12-28）
+
+- 按用户明确授权将版本推进至 `0.2.2`（汇总 `0bc042c` 歌单大响应限额与禁自动重试、`f3b1261` 音量滑块防抖动、`06551cf` 进度条防闪回与拖动时间预览、`0a3d5dd` / `90cadf1` CI/Release 并发隔离与同机先测后打），同步 5 处版本清单并新增 `docs/RELEASE-NOTES-v0.2.2.md`。
+- 本地已通过 `validate-tag v0.2.2`、`npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 115 项）、`npm run build` 与 `git diff --check`。
+- 推送 `main` 与标签 `v0.2.2` 触发 `Sonavi Tauri Release` 三平台门禁与发布；本地未跑 `cargo test`（待 CI 门禁验证），Windows 11 x64 / macOS Intel x64 / macOS arm64 实机与正式签名/公证仍标为**未验证**。

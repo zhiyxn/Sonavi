@@ -1240,3 +1240,11 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   2. `.github/workflows/release.yml`：将 `rust-test` 合并至 `build` job（Windows x64 与 macOS arm64 同机先测后打，`publish` 依赖 `[frontend, build]`），将单次发布的 `macos-15` 与 `windows-2025` 并发申请数从 2 台降至 1 台。
 - 本地验证：逐行核对 YAML 缩进与无制表符检查、`git diff --check` 通过（未在本机安装外部 YAML linter）。
 - **未验证**：远端 GitHub Actions 实际运行与三平台打包队列表现需推送或触发工作流后复验。
+
+## `v0.2.2` 发布准备验证（2026-12-28）
+
+- 变更范围：包含歌单接口 45 秒超时 / 16 MiB 响应上限与关闭自动重试（`0bc042c`）、音量滑块拖动防抖动（`f3b1261`）、播放进度条防迟到 seek 闪回与拖动时间预览（`06551cf`）、CI/Release 并发隔离与同机先测后打优化（`0a3d5dd`、`90cadf1`），同步版本号至 `0.2.2`（`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`）并新增 `docs/RELEASE-NOTES-v0.2.2.md`。
+- 本地验证（Windows x64 / Node.js v22.19.0）：
+  - `node scripts/tauri-bundle.mjs validate-tag v0.2.2`：通过，三处版本一致。
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 115 项）、`npm run build`、`git diff --check`：全部通过。
+- **未验证**：本地 Windows 环境未安装 Rust 工具链，`cargo test` 未在本地执行（交由 GitHub Actions `Sonavi Tauri Release` 三平台门禁执行）；三平台安装包实机安装、真实多歌单服务器、不同 DPI 滑块拖动、听音以及正式代码签名与公证均标为**未验证**。
