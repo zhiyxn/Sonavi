@@ -34,8 +34,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_PROGRESS_WHEN: never
@@ -76,6 +76,10 @@ jobs:
 
   rust-test:
     name: ${{ matrix.name }} Rust tests
+    # 普通 push main 仅跑 ubuntu 前端检查，避免每次提交去抢紧缺的 macos-15 资源池；
+    # 触发完整打包（build-* / schedule / workflow_dispatch run_bundle=true）时，
+    # Rust 测试直接合并在下方 bundle job 的同一台 runner 上执行，避免同时抢两台 macos-15。
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.run_bundle)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -116,7 +120,7 @@ jobs:
     name: ${{ matrix.name }} bundle
     if: startsWith(github.ref, 'refs/tags/build-') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_bundle)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -126,16 +130,19 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundle: nsis
             package-target: win-x64
+            run-tests: true
           - name: macOS Intel x64
             os: macos-15-intel
             target: x86_64-apple-darwin
             bundle: dmg
             package-target: mac-x64
+            run-tests: false
           - name: macOS Apple Silicon arm64
             os: macos-15
             target: aarch64-apple-darwin
             bundle: dmg
             package-target: mac-arm64
+            run-tests: true
 
     steps:
       - name: Checkout
@@ -163,6 +170,15 @@ jobs:
 
       - name: Install locked Node dependencies
         run: npm ci --no-audit --no-fund
+
+      - name: Rust unit and integration tests
+        if: matrix.run-tests
+        # 使用独立 target-dir 保持 src-tauri/target 为纯 release-ci 缓存，不混入 debug 测试产物
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target-test
+
+      - name: Clean isolated Rust test artifacts
+        if: always() && matrix.run-tests
+        run: node -e "require('node:fs').rmSync('src-tauri/target-test', { recursive: true, force: true })"
 
       - name: Build Tauri release bundle
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --profile=release-ci

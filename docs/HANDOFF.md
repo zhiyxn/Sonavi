@@ -621,3 +621,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 变更：`src/renderer/src/stores/player.ts` 为 Tauri 原生 `seek` 增加乐观更新与 600ms 迟到旧进度保护窗口（±1.5s 内新进度照常平滑推进，切歌/清空/重试/错误态立即解除）；`src/renderer/src/components/PlayerBar.vue` 让左侧时间显示在拖动时同步预览 `seekPreview`；`tests/unit/tauri-native-player.test.ts` 与 `tests/unit/player-store.test.ts` 新增回归测试。
 - 验证：本机 Windows（Node.js v22.19.0）通过 `npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 115 项）、`npm run build` 与 `git diff --check`。
 - 未验证与下一入口：Windows 11 x64 / macOS Intel x64 / macOS arm64 实机拖动进度条与真实音频 seek 听音均**未验证**；按用户要求创建本地提交（未推送）。
+
+## GitHub Actions CI/Release 队列抢占与误取消优化（2026-12-28）
+
+- 变更：`.github/workflows/ci.yml` 将 `concurrency.group` 按 `${{ github.event_name }}` 隔离并仅在 `pull_request` 自动取消旧运行，普通 `push main` 仅运行 `ubuntu-24.04` 前端检查不再抢占 `macos-15`；`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 将打包前 `cargo test` 合并到对应平台的 `bundle` / `build` job 同机执行（使用独立 `src-tauri/target-test` 并在测试后清理，保持 `release-ci` 缓存纯净），使单次打包/发布对 `macos-15` 与 `windows-2025` 的并发需求从 2 台降至 1 台。
+- 验证：逐行核对 YAML 缩进与无制表符检查、`git diff --check` 通过；本轮未创建提交、未推送。
+- 未验证与下一入口：需提交并推送后在远端 GitHub Actions 实测排队与三平台打包耗时/稳定性。

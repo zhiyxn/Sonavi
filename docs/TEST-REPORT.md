@@ -1231,3 +1231,12 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `git diff --check`：通过。
 - **未验证**：
   - Windows 11 x64、macOS Intel x64、macOS arm64 打包实机拖动进度条与真实音频 seek 听音验收均**未执行**。
+
+## GitHub Actions CI/Release 队列抢占与误取消优化（2026-12-28）
+
+- 背景：GitHub 托管 `macos-15`（arm64）公共池容量紧张导致排队超时（`The job was not acquired by Runner of type hosted even after multiple attempts`），同时 `ci.yml` 中 `push main` 与 `workflow_dispatch` 共用 `concurrency` group 并开启 `cancel-in-progress: true`，引发连续提交或手动打包被互相取消。
+- 变更范围：
+  1. `.github/workflows/ci.yml`：`concurrency.group` 纳入 `${{ github.event_name }}` 且仅对 `pull_request` 开启 `cancel-in-progress`；普通 `push` 到 `main` 不再触发 `rust-test` 去抢占 `macos-15`（仍运行 `ubuntu-24.04` 前端全量门禁）；完整打包触发时将 `cargo test` 合并到对应平台 `bundle` job 同机执行（通过 `--target-dir src-tauri/target-test` 隔离 debug 产物并执行后清理，保持 `release-ci` 缓存纯净）。
+  2. `.github/workflows/release.yml`：将 `rust-test` 合并至 `build` job（Windows x64 与 macOS arm64 同机先测后打，`publish` 依赖 `[frontend, build]`），将单次发布的 `macos-15` 与 `windows-2025` 并发申请数从 2 台降至 1 台。
+- 本地验证：逐行核对 YAML 缩进与无制表符检查、`git diff --check` 通过（未在本机安装外部 YAML linter）。
+- **未验证**：远端 GitHub Actions 实际运行与三平台打包队列表现需推送或触发工作流后复验。
