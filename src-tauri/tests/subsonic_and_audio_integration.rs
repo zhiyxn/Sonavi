@@ -167,6 +167,65 @@ async fn start_mock_subsonic_server(
                     })
                     .to_string();
                     write_json(&mut socket, &body).await;
+                } else if path.starts_with("/rest/getPlaylists.view") {
+                    // Generate a >1 MiB playlists payload to verify the enlarged response limit.
+                    let padding = "x".repeat(256);
+                    let playlists: Vec<serde_json::Value> = (0..4_500usize)
+                        .map(|idx| {
+                            serde_json::json!({
+                                "id": format!("pl-{idx}"),
+                                "name": format!("Playlist {idx}"),
+                                "owner": "alice",
+                                "public": false,
+                                "songCount": 10,
+                                "duration": 1800,
+                                "comment": padding
+                            })
+                        })
+                        .collect();
+                    let body = serde_json::json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "playlists": { "playlist": playlists }
+                        }
+                    })
+                    .to_string();
+                    assert!(body.len() > 1024 * 1024);
+                    write_json(&mut socket, &body).await;
+                } else if path.starts_with("/rest/getPlaylist.view") {
+                    // Generate a >1 MiB single playlist detail payload.
+                    let entries: Vec<serde_json::Value> = (0..5_500usize)
+                        .map(|idx| {
+                            serde_json::json!({
+                                "id": format!("pl-song-{idx}"),
+                                "title": format!("Large Playlist Track {idx} {}", "y".repeat(64)),
+                                "artist": "Large Playlist Artist",
+                                "album": "Large Playlist Album",
+                                "duration": 210,
+                                "coverArt": "cov-1",
+                                "contentType": "audio/flac"
+                            })
+                        })
+                        .collect();
+                    let body = serde_json::json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "playlist": {
+                                "id": "pl-0",
+                                "name": "Large Playlist",
+                                "owner": "alice",
+                                "public": false,
+                                "songCount": entries.len(),
+                                "duration": entries.len() * 210,
+                                "entry": entries
+                            }
+                        }
+                    })
+                    .to_string();
+                    assert!(body.len() > 1024 * 1024);
+                    write_json(&mut socket, &body).await;
                 } else if path.starts_with("/rest/getCoverArt.view") {
                     let parsed = url::Url::parse(&format!("http://127.0.0.1{path}")).unwrap();
                     let requested_size = parsed
@@ -544,6 +603,30 @@ async fn end_to_end_connection_library_cover_cache_and_symphonia_range_stream() 
         has_cancelled_audio,
         "expected cancelled audio-original diagnostic when stream is dropped/cancelled mid-transfer"
     );
+
+    // 7. Verify large (>1 MiB) getPlaylists and getPlaylist responses succeed under the enlarged limit
+    match library.list_playlists(&session_id).await {
+        sonavi_lib::models::ApiResult::Ok { value, .. } => {
+            assert_eq!(value.len(), 4_500);
+            assert_eq!(value[0].id, "pl-0");
+            assert_eq!(value[4_499].id, "pl-4499");
+        }
+        sonavi_lib::models::ApiResult::Err { error, .. } => {
+            panic!("large getPlaylists failed: {}", error.message)
+        }
+    }
+
+    match library.get_playlist(&session_id, "pl-0").await {
+        sonavi_lib::models::ApiResult::Ok { value, .. } => {
+            assert_eq!(value.id, "pl-0");
+            assert_eq!(value.tracks.len(), 5_500);
+            assert_eq!(value.tracks[0].id, "pl-song-0");
+            assert_eq!(value.tracks[5_499].id, "pl-song-5499");
+        }
+        sonavi_lib::models::ApiResult::Err { error, .. } => {
+            panic!("large getPlaylist failed: {}", error.message)
+        }
+    }
 }
 
 #[tokio::test]

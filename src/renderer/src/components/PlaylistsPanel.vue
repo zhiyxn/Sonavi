@@ -53,7 +53,8 @@ const playlistsQuery = useQuery({
   staleTime: Number.POSITIVE_INFINITY,
   gcTime: Number.POSITIVE_INFINITY,
   refetchOnMount: false,
-  refetchOnWindowFocus: false
+  refetchOnWindowFocus: false,
+  retry: false
 })
 const playlistQuery = useQuery({
   queryKey: computed(() => ['playlist', props.sessionId, selectedPlaylistId.value] as const),
@@ -62,7 +63,8 @@ const playlistQuery = useQuery({
   staleTime: Number.POSITIVE_INFINITY,
   gcTime: Number.POSITIVE_INFINITY,
   refetchOnMount: false,
-  refetchOnWindowFocus: false
+  refetchOnWindowFocus: false,
+  retry: false
 })
 
 const playlistRuntime = computed(() => {

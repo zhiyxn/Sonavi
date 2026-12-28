@@ -171,6 +171,61 @@ describe('P06 收藏与歌单界面', () => {
     })
     expect(wrapper.text()).toContain('歌单已创建')
   })
+
+  it('歌单列表与详情读取失败时不执行默认自动重试，只保留用户重试入口', async () => {
+    const listPlaylists = vi
+      .fn<SonaviApi['library']['listPlaylists']>()
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'network', message: '歌单列表读取超时', retryable: true }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        value: [
+          {
+            id: 'pl-large',
+            name: '超大歌单',
+            owner: 'alice',
+            public: false,
+            songCount: 3000,
+            duration: 600000
+          }
+        ]
+      })
+    const getPlaylist = vi.fn<SonaviApi['library']['getPlaylist']>().mockResolvedValue({
+      ok: false,
+      error: { code: 'network', message: '歌单详情读取超时', retryable: true }
+    })
+    Object.defineProperty(window, 'sonavi', {
+      configurable: true,
+      value: { library: { listPlaylists, getPlaylist } } as unknown as SonaviApi
+    })
+
+    const wrapper = mount(PlaylistsPanel, {
+      props: { sessionId: SESSION_ID, serverId: 'https://music.example.com' },
+      global: {
+        plugins: [
+          createPinia(),
+          [VueQueryPlugin, {
+            queryClient: new QueryClient({
+              defaultOptions: { queries: { retry: 3, retryDelay: 0 } }
+            })
+          }]
+        ]
+      }
+    })
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('歌单列表读取超时'))
+    expect(listPlaylists).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('超大歌单'))
+    expect(listPlaylists).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('button.playlist-card').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('歌单详情读取超时'))
+    expect(getPlaylist).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('音乐库错误恢复', () => {

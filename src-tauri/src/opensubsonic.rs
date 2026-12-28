@@ -20,9 +20,26 @@ const RESPONSE_TIMEOUT_MS: u64 = 12_000;
 const LARGE_SEARCH3_TIMEOUT_MS: u64 = 25_000;
 const SCROBBLE_RESPONSE_TIMEOUT_MS: u64 = 20_000;
 const ARTISTS_RESPONSE_TIMEOUT_MS: u64 = 45_000;
+const PLAYLISTS_RESPONSE_TIMEOUT_MS: u64 = 45_000;
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const LARGE_SEARCH3_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const LARGE_LIBRARY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+fn default_timeout_ms(endpoint: &str) -> u64 {
+    match endpoint {
+        "getArtists" => ARTISTS_RESPONSE_TIMEOUT_MS,
+        "getPlaylists" | "getPlaylist" => PLAYLISTS_RESPONSE_TIMEOUT_MS,
+        "scrobble" => SCROBBLE_RESPONSE_TIMEOUT_MS,
+        _ => RESPONSE_TIMEOUT_MS,
+    }
+}
+
+fn default_max_response_bytes(endpoint: &str) -> usize {
+    match endpoint {
+        "getArtists" | "getPlaylists" | "getPlaylist" => LARGE_LIBRARY_RESPONSE_BYTES,
+        _ => DEFAULT_MAX_RESPONSE_BYTES,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ConnectionFailure {
@@ -646,18 +663,9 @@ impl OpenSubsonicClient {
         max_bytes_override: Option<usize>,
     ) -> Result<SubsonicResponse, ConnectionFailure> {
         let url = build_endpoint_url(base_url, endpoint, username, password, params)?;
-        let timeout_ms = timeout_override_ms.unwrap_or_else(|| match endpoint {
-            "getArtists" => ARTISTS_RESPONSE_TIMEOUT_MS,
-            "scrobble" => SCROBBLE_RESPONSE_TIMEOUT_MS,
-            _ => RESPONSE_TIMEOUT_MS,
-        });
-        let max_bytes = max_bytes_override.unwrap_or_else(|| {
-            if endpoint == "getArtists" {
-                LARGE_LIBRARY_RESPONSE_BYTES
-            } else {
-                DEFAULT_MAX_RESPONSE_BYTES
-            }
-        });
+        let timeout_ms = timeout_override_ms.unwrap_or_else(|| default_timeout_ms(endpoint));
+        let max_bytes =
+            max_bytes_override.unwrap_or_else(|| default_max_response_bytes(endpoint));
 
         let started = Instant::now();
         let send_fut = client.get(url).header("Accept", "application/json").send();
@@ -1811,5 +1819,24 @@ mod tests {
         assert!(!raw.contains("&p="));
         assert!(raw.contains("/rest/ping.view"));
         assert!(raw.contains("u=alice"));
+    }
+
+    #[test]
+    fn raises_timeout_and_response_size_limits_for_playlist_endpoints() {
+        assert_eq!(default_timeout_ms("getPlaylists"), 45_000);
+        assert_eq!(default_timeout_ms("getPlaylist"), 45_000);
+        assert_eq!(
+            default_max_response_bytes("getPlaylists"),
+            LARGE_LIBRARY_RESPONSE_BYTES
+        );
+        assert_eq!(
+            default_max_response_bytes("getPlaylist"),
+            LARGE_LIBRARY_RESPONSE_BYTES
+        );
+        assert_eq!(default_timeout_ms("ping"), RESPONSE_TIMEOUT_MS);
+        assert_eq!(
+            default_max_response_bytes("ping"),
+            DEFAULT_MAX_RESPONSE_BYTES
+        );
     }
 }

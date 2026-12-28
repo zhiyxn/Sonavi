@@ -1193,3 +1193,16 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 111 项）、`npm run build`：全部通过。
   - `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`（43 项单元测试 + 2 项端到端集成测试）：全部通过。
 - **未验证**：三平台 GitHub Actions Release 打包结果（待推标签触发）、Windows 11 x64 与 macOS arm64 实机托盘菜单/OS 控制中心封面（含 WebP 兼容）/安装/听音，以及正式代码签名与公证。
+
+## 歌单接口响应上限与超时时间放宽（2026-12-28）
+
+- 变更范围：
+  1. `src-tauri/src/opensubsonic.rs`：新增 `PLAYLISTS_RESPONSE_TIMEOUT_MS`（45,000 ms）与端点默认限额映射，将 `getPlaylists` 和 `getPlaylist` 的默认超时从 12 秒放宽至 45 秒、响应体上限从 1 MiB 放宽至 `LARGE_LIBRARY_RESPONSE_BYTES`（16 MiB），其余常规接口维持 12 秒 / 1 MiB；补充单测校验限额映射。
+  2. `src-tauri/tests/subsonic_and_audio_integration.rs`：在本地回环集成测试中补充超过 1 MiB 的 `getPlaylists`（4,500 条歌单）与 `getPlaylist`（5,500 首曲目）响应解析验证。
+  3. `src/renderer/src/components/PlaylistsPanel.vue` 与 `tests/unit/p06-library-ui.test.ts`：为 `playlistsQuery` 与 `playlistQuery` 显式设置 `retry: false`，避免 45 秒大请求超时后被 TanStack Query 默认连续自动重试 3 次，保留手动刷新/原地重试入口并新增回归测试。
+- 本地验证（Windows x64 / Node.js v22.19.0）：
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 112 项，含新增歌单失败不自动重试回归）、`npm run build`：全部通过。
+  - `git diff --check`：通过。
+- **未验证**：
+  - Rust 编译与测试（`cargo check` / `cargo test`）：当前 Windows 环境未安装 `cargo` / `rustc`，Rust 单测与超过 1 MiB 歌单集成测试**未执行**。
+  - 真实大量歌单服务器响应表现，以及 Windows 11 x64、macOS Intel x64、macOS arm64 打包运行验证。

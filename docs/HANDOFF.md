@@ -603,3 +603,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 汇总 CI 提速与缓存隔离（`6f9ea9d`）、底部播放条封面恢复与句柄重签（`3044469`）、状态栏图标左键弹出控制菜单（`217d727`）及 macOS 控制中心 / Windows SMTC 本地 `file://` 封面同步（`81ddb69`），按用户明确授权推进版本至 `0.2.1` 并新增 `docs/RELEASE-NOTES-v0.2.1.md`。
 - 本地已通过 `validate-tag v0.2.1`、前端 `lint`/`typecheck`/111 项单测/`build`，以及 Rust `cargo test --locked --offline`（43 项单测 + 2 项集成测试）。
 - 推送 `main` 与标签 `v0.2.1` 触发 `Sonavi Tauri Release` 三平台门禁与正式发布；Windows 11 x64、macOS arm64 实机（含控制中心/SMTC 封面与托盘交互）及正式签名/公证仍标为**未验证**。
+
+## 歌单接口响应上限与超时时间放宽（2026-12-28）
+
+- 变更：`src-tauri/src/opensubsonic.rs` 将 `getPlaylists` / `getPlaylist` 的默认超时提升至 45 秒、响应体上限提升至 16 MiB（对齐 `getArtists`，其余常规接口维持 12 秒 / 1 MiB），并在 `src-tauri/tests/subsonic_and_audio_integration.rs` 补充 >1 MiB 歌单列表与详情集成断言；`src/renderer/src/components/PlaylistsPanel.vue` 为歌单列表/详情查询关闭自动重试（`retry: false`），并在 `tests/unit/p06-library-ui.test.ts` 补充回归测试。
+- 验证：本机 Windows（Node.js v22.19.0）通过 `npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 112 项）、`npm run build` 与 `git diff --check`。
+- 未验证与下一入口：当前 Windows 环境未安装 Rust 工具链，`cargo check` / `cargo test` **未验证**；真实大量歌单服务及 Windows 11 x64 / macOS Intel x64 / macOS arm64 实机均**未验证**。下一步需在已装 Rust 的环境或 CI 中执行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`，并在真实多歌单服务器复验；本轮未创建提交。
