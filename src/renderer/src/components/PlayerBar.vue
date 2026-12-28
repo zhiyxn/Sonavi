@@ -82,6 +82,7 @@ const transientStateLabel = computed(() => {
 })
 
 const progressModelValue = computed(() => [seekPreview.value ?? player.currentTime])
+const volumeModelValue = computed(() => [player.volume])
 
 function normalizeSeekValue(value: number): number {
   return Math.round(value * 1000) / 1000
@@ -110,7 +111,9 @@ async function onSeek(values: number[] | undefined): Promise<void> {
 
 function onVolume(values: number[] | undefined): void {
   const value = values?.[0]
-  if (value !== undefined) player.setVolume(Math.round(value * 100) / 100)
+  if (value !== undefined && Number.isFinite(value)) {
+    player.setVolume(Math.round(value * 100) / 100)
+  }
 }
 
 const repeatLabel = computed(() => {
@@ -362,7 +365,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
           :min="0"
           :max="1"
           :step="0.01"
-          :model-value="[player.volume]"
+          :model-value="volumeModelValue"
           @update:model-value="onVolume"
         />
       </div>

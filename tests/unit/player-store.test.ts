@@ -423,6 +423,25 @@ describe('P04 播放队列', () => {
     expect(seek).toHaveBeenCalledWith(4.2)
   })
 
+  it('音量滑块圆点不叠加定位冲突缩放，且进度更新时不重建音量 modelValue 数组', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const player = usePlayerStore()
+    const wrapper = mount(PlayerBar, { global: { plugins: [pinia] } })
+    const volumeSlider = wrapper.findAllComponents(Slider)[1]!
+    const thumbClasses = wrapper
+      .get('[data-slot="slider-thumb"][aria-label="音量"]')
+      .classes()
+
+    expect(thumbClasses).not.toContain('group-hover:scale-105')
+    expect(thumbClasses).not.toContain('transition-[transform,box-shadow]')
+
+    const initialModelValue = volumeSlider.props('modelValue')
+    player.currentTime = 3.5
+    await wrapper.vm.$nextTick()
+    expect(volumeSlider.props('modelValue')).toBe(initialModelValue)
+  })
+
   it('播放区域优先显示当前歌曲封面，没有封面时保留占位符', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)

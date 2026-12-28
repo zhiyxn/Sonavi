@@ -58,7 +58,7 @@ const emit = defineEmits<{
       :key="key"
       data-slot="slider-thumb"
       :aria-label="props.ariaLabel ?? t('滑块')"
-      class="bg-white border-primary ring-ring/35 block size-3.5 shrink-0 rounded-full border-2 shadow-sm transition-[transform,box-shadow] group-hover:scale-105 hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"
+      class="bg-white border-primary ring-ring/35 block size-3.5 shrink-0 rounded-full border-2 shadow-sm transition-shadow hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"
     />
   </SliderRoot>
 </template>

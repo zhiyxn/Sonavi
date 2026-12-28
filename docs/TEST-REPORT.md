@@ -1206,3 +1206,16 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
 - **未验证**：
   - Rust 编译与测试（`cargo check` / `cargo test`）：当前 Windows 环境未安装 `cargo` / `rustc`，Rust 单测与超过 1 MiB 歌单集成测试**未执行**。
   - 真实大量歌单服务器响应表现，以及 Windows 11 x64、macOS Intel x64、macOS arm64 打包运行验证。
+
+## 音量滑块拖动圆点抖动修复（2026-12-28）
+
+- 变更范围：
+  1. `src/renderer/src/stores/player.ts`：`setVolume` 改为同步乐观更新 `volume`，对发往 Tauri 原生引擎的 `setVolume` IPC 做单飞合并（in-flight coalescing），并在请求飞行期间及完成后 250ms 保护窗口内忽略迟到或旧快照中的 `volume` 字段，避免播放进度推送与异步 IPC 返回交错把滑块圆点往回拉。
+  2. `src/renderer/src/components/PlayerBar.vue`：使用 `computed` 的 `volumeModelValue` 替代内联 `[player.volume]`，避免播放进度刷新时反复重建数组引用。
+  3. `src/renderer/src/components/ui/slider/Slider.vue`：移除 `SliderThumb` 的 `group-hover:scale-105` 与 `transition-[transform,box-shadow]` 中的 `transform` 过渡（改为 `transition-shadow`），避免与 `reka-ui` 内联 `translateX(-50%)` 定位及 Windows DPI 缩放下的亚像素取整叠加导致视觉抖动。
+  4. `tests/unit/tauri-native-player.test.ts` 与 `tests/unit/player-store.test.ts`：补充高频拖动单飞合并、旧/迟到快照防回弹、无冲突缩放类和 `volumeModelValue` 引用稳定性回归测试。
+- 本地验证（Windows x64 / Node.js v22.19.0）：
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 114 项全部通过）、`npm run build`：全部通过。
+  - `git diff --check`：通过。
+- **未验证**：
+  - Windows 11 x64（Tauri WebView2 不同 DPI 缩放下实机拖动体验）、macOS Intel x64、macOS arm64 打包运行实机验证均**未执行**。

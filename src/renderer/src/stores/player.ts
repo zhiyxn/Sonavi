@@ -71,13 +71,20 @@ export const usePlayerStore = defineStore('player', () => {
   let automaticRecoveryTimer: ReturnType<typeof setTimeout> | null = null
 
   const nativeCanGoNext = ref(false)
+  const VOLUME_SNAPSHOT_GUARD_MS = 250
+  let volumeSyncInFlight = false
+  let queuedVolume: number | null = null
+  let volumeGuardUntil = 0
+
   function applyNativeSnapshot(snapshot: NativePlayerSnapshot): void {
     if (snapshot.generationId < generationId.value) return
     nativeCanGoNext.value = snapshot.canGoNext
     state.value = snapshot.state
     currentTime.value = snapshot.currentTime
     duration.value = snapshot.duration
-    volume.value = snapshot.volume
+    if (!volumeSyncInFlight && Date.now() >= volumeGuardUntil) {
+      volume.value = snapshot.volume
+    }
     errorMessage.value = snapshot.errorMessage
     scrobbleError.value = snapshot.scrobbleError
     generationId.value = snapshot.generationId
@@ -536,12 +543,49 @@ export const usePlayerStore = defineStore('player', () => {
     else await loadEntry(entry, isActivePlaybackState(state.value), false)
   }
 
+  function flushNativeVolume(targetVolume: number): void {
+    if (!nativePlayer) return
+    volumeSyncInFlight = true
+    void nativePlayer
+      .setVolume(targetVolume)
+      .then((snapshot) => {
+        const nextQueued = queuedVolume
+        queuedVolume = null
+        if (nextQueued !== null) {
+          if (snapshot) applyNativeSnapshot(snapshot)
+          flushNativeVolume(nextQueued)
+          return
+        }
+        volumeSyncInFlight = false
+        volumeGuardUntil = Date.now() + VOLUME_SNAPSHOT_GUARD_MS
+        if (snapshot) applyNativeSnapshot(snapshot)
+      })
+      .catch(() => {
+        const nextQueued = queuedVolume
+        queuedVolume = null
+        if (nextQueued !== null) {
+          flushNativeVolume(nextQueued)
+          return
+        }
+        volumeSyncInFlight = false
+        volumeGuardUntil = Date.now() + VOLUME_SNAPSHOT_GUARD_MS
+      })
+  }
+
   function setVolume(nextVolume: number): void {
+    if (!Number.isFinite(nextVolume)) return
+    const clamped = Math.min(Math.max(0, nextVolume), 1)
     if (nativePlayer) {
-      void nativePlayer.setVolume(nextVolume).then(applyMaybeNativeSnapshot)
+      volume.value = clamped
+      volumeGuardUntil = Date.now() + VOLUME_SNAPSHOT_GUARD_MS
+      if (volumeSyncInFlight) {
+        queuedVolume = clamped
+        return
+      }
+      flushNativeVolume(clamped)
       return
     }
-    engine?.setVolume(nextVolume)
+    engine?.setVolume(clamped)
   }
 
   function togglePlaybackOrder(): void {

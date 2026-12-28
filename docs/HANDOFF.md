@@ -609,3 +609,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 变更：`src-tauri/src/opensubsonic.rs` 将 `getPlaylists` / `getPlaylist` 的默认超时提升至 45 秒、响应体上限提升至 16 MiB（对齐 `getArtists`，其余常规接口维持 12 秒 / 1 MiB），并在 `src-tauri/tests/subsonic_and_audio_integration.rs` 补充 >1 MiB 歌单列表与详情集成断言；`src/renderer/src/components/PlaylistsPanel.vue` 为歌单列表/详情查询关闭自动重试（`retry: false`），并在 `tests/unit/p06-library-ui.test.ts` 补充回归测试。
 - 验证：本机 Windows（Node.js v22.19.0）通过 `npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 112 项）、`npm run build` 与 `git diff --check`。
 - 未验证与下一入口：当前 Windows 环境未安装 Rust 工具链，`cargo check` / `cargo test` **未验证**；真实大量歌单服务及 Windows 11 x64 / macOS Intel x64 / macOS arm64 实机均**未验证**。下一步需在已装 Rust 的环境或 CI 中执行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline`，并在真实多歌单服务器复验；本轮未创建提交。
+
+## 音量滑块拖动圆点抖动修复（2026-12-28）
+
+- 变更：`src/renderer/src/stores/player.ts` 为 Tauri `setVolume` 增加同步乐观更新、单飞合并（in-flight coalescing）与 250ms 迟到快照防回弹保护；`src/renderer/src/components/PlayerBar.vue` 稳定 `volumeModelValue` 引用；`src/renderer/src/components/ui/slider/Slider.vue` 移除圆点 `group-hover:scale-105` 与 `transform` 过渡，仅保留 `transition-shadow` 与 `hover:ring-4`；`tests/unit/tauri-native-player.test.ts` 与 `tests/unit/player-store.test.ts` 新增回归测试。
+- 验证：本机 Windows（Node.js v22.19.0）通过 `npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 114 项）、`npm run build` 与 `git diff --check`。
+- 未验证与下一入口：Windows 11 x64 WebView2 实机拖动（含 100%/125%/150% DPI）及 macOS Intel x64 / macOS arm64 实机均**未验证**；本轮未创建提交。

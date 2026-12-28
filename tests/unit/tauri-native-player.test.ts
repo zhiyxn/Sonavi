@@ -139,4 +139,113 @@ describe('usePlayerStore with Tauri nativePlayer backend', () => {
     expect(store.currentTime).toBe(90)
     expect(store.scrobbleError).toBe('播放记录暂时未同步；音乐播放不受影响。')
   })
+
+  it('keeps volume optimistic during rapid dragging, coalesces IPC calls, and ignores stale snapshots', async () => {
+    const track = makeTrack('t1')
+    const baseSnapshot: NativePlayerSnapshot = {
+      state: 'playing',
+      currentTime: 10,
+      duration: 210,
+      volume: 0.75,
+      errorMessage: '',
+      generationId: 1,
+      queue: [
+        {
+          queueEntryId: 'qe-1',
+          trackId: 't1',
+          scope: { sessionId: 'sess-1', serverId: 'https://srv', accountId: 'acc-1' },
+          track
+        }
+      ],
+      currentEntryId: 'qe-1',
+      playbackOrder: 'sequential',
+      repeatMode: 'off',
+      canGoNext: false,
+      playbackHistory: ['qe-1'],
+      scrobbleError: ''
+    }
+
+    const listenerHolder: { fn: ((snapshot: NativePlayerSnapshot) => void) | null } = { fn: null }
+    const pendingResolvers: Array<(snapshot: NativePlayerSnapshot) => void> = []
+    const setVolumeMock = vi.fn((vol: number) => {
+      void vol
+      return new Promise<NativePlayerSnapshot>((resolve) => {
+        pendingResolvers.push(resolve)
+      })
+    })
+    const nativePlayer: NativePlayerApi = {
+      getSnapshot: vi.fn().mockResolvedValue(baseSnapshot),
+      onSnapshot: vi.fn((listener) => {
+        listenerHolder.fn = listener
+        return () => {
+          listenerHolder.fn = null
+        }
+      }),
+      replaceQueue: vi.fn().mockResolvedValue(undefined),
+      restoreQueue: vi.fn().mockResolvedValue(undefined),
+      appendToQueue: vi.fn().mockResolvedValue(undefined),
+      playEntry: vi.fn().mockResolvedValue(undefined),
+      next: vi.fn().mockResolvedValue(undefined),
+      previous: vi.fn().mockResolvedValue(undefined),
+      removeEntry: vi.fn().mockResolvedValue(undefined),
+      moveEntry: vi.fn().mockResolvedValue(undefined),
+      clearQueue: vi.fn().mockResolvedValue(undefined),
+      toggle: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn().mockResolvedValue(undefined),
+      seek: vi.fn().mockResolvedValue(undefined),
+      retry: vi.fn().mockResolvedValue(undefined),
+      setVolume: setVolumeMock,
+      toggleOrder: vi.fn().mockResolvedValue(undefined),
+      cycleRepeat: vi.fn().mockResolvedValue(undefined),
+      refreshQueueTracks: vi.fn().mockResolvedValue(true)
+    }
+
+    Object.defineProperty(window, 'sonavi', {
+      value: { nativePlayer },
+      configurable: true,
+      writable: true
+    })
+
+    const store = usePlayerStore()
+    await store.hydrated
+    expect(store.volume).toBe(0.75)
+
+    // Rapid drag sequence while first IPC is still in flight
+    store.setVolume(0.2)
+    expect(store.volume).toBe(0.2)
+    expect(setVolumeMock).toHaveBeenCalledTimes(1)
+    expect(setVolumeMock).toHaveBeenLastCalledWith(0.2)
+
+    // Stale playback tick arrives mid-drag; time updates but volume must not bounce back
+    listenerHolder.fn?.({ ...baseSnapshot, currentTime: 11, volume: 0.75 })
+    expect(store.currentTime).toBe(11)
+    expect(store.volume).toBe(0.2)
+
+    // Subsequent drag moves coalesce while first call is in flight
+    store.setVolume(0.4)
+    store.setVolume(0.6)
+    store.setVolume(0.8)
+    expect(store.volume).toBe(0.8)
+    expect(setVolumeMock).toHaveBeenCalledTimes(1)
+
+    // Resolving the first IPC (0.2) must NOT snap volume back and must flush the latest target (0.8)
+    pendingResolvers.shift()?.({ ...baseSnapshot, currentTime: 11.5, volume: 0.2 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(store.volume).toBe(0.8)
+    expect(setVolumeMock).toHaveBeenCalledTimes(2)
+    expect(setVolumeMock).toHaveBeenLastCalledWith(0.8)
+
+    // Resolve final IPC (0.8)
+    pendingResolvers.shift()?.({ ...baseSnapshot, currentTime: 12, volume: 0.8 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.volume).toBe(0.8)
+
+    // Late-arriving event from earlier 0.2 call must still not pull volume backwards
+    listenerHolder.fn?.({ ...baseSnapshot, currentTime: 12.2, volume: 0.2 })
+    expect(store.currentTime).toBe(12.2)
+    expect(store.volume).toBe(0.8)
+  })
 })
