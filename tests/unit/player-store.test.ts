@@ -415,6 +415,7 @@ describe('P04 播放队列', () => {
     await wrapper.vm.$nextTick()
 
     expect(progress.props('modelValue')).toEqual([4.2])
+    expect(wrapper.findAll('.player-time')[0]?.text()).toBe('0:04')
     expect(seek).not.toHaveBeenCalled()
 
     progress.vm.$emit('valueCommit', [4.2])

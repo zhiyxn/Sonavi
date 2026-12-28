@@ -615,3 +615,9 @@ run `34934352140` 已确认 `1f23427` 的两处修复在 Windows x64、macOS Int
 - 变更：`src/renderer/src/stores/player.ts` 为 Tauri `setVolume` 增加同步乐观更新、单飞合并（in-flight coalescing）与 250ms 迟到快照防回弹保护；`src/renderer/src/components/PlayerBar.vue` 稳定 `volumeModelValue` 引用；`src/renderer/src/components/ui/slider/Slider.vue` 移除圆点 `group-hover:scale-105` 与 `transform` 过渡，仅保留 `transition-shadow` 与 `hover:ring-4`；`tests/unit/tauri-native-player.test.ts` 与 `tests/unit/player-store.test.ts` 新增回归测试。
 - 验证：本机 Windows（Node.js v22.19.0）通过 `npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 114 项）、`npm run build` 与 `git diff --check`。
 - 未验证与下一入口：Windows 11 x64 WebView2 实机拖动（含 100%/125%/150% DPI）及 macOS Intel x64 / macOS arm64 实机均**未验证**；本轮未创建提交。
+
+## 播放进度条防闪回保护与拖动时间同步预览（2026-12-28）
+
+- 变更：`src/renderer/src/stores/player.ts` 为 Tauri 原生 `seek` 增加乐观更新与 600ms 迟到旧进度保护窗口（±1.5s 内新进度照常平滑推进，切歌/清空/重试/错误态立即解除）；`src/renderer/src/components/PlayerBar.vue` 让左侧时间显示在拖动时同步预览 `seekPreview`；`tests/unit/tauri-native-player.test.ts` 与 `tests/unit/player-store.test.ts` 新增回归测试。
+- 验证：本机 Windows（Node.js v22.19.0）通过 `npm run lint`、`npm run typecheck`、`npm test`（20 文件 / 115 项）、`npm run build` 与 `git diff --check`。
+- 未验证与下一入口：Windows 11 x64 / macOS Intel x64 / macOS arm64 实机拖动进度条与真实音频 seek 听音均**未验证**；按用户要求创建本地提交（未推送）。

@@ -1219,3 +1219,15 @@ P11 修复前审查结论：可以进入真机测试；Blocker 0，Critical 1。
   - `git diff --check`：通过。
 - **未验证**：
   - Windows 11 x64（Tauri WebView2 不同 DPI 缩放下实机拖动体验）、macOS Intel x64、macOS arm64 打包运行实机验证均**未执行**。
+
+## 播放进度条防闪回保护与拖动时间同步预览（2026-12-28）
+
+- 变更范围：
+  1. `src/renderer/src/stores/player.ts`：为 Tauri 原生 `seek` 增加同步乐观进度更新与 600ms 迟到快照保护窗口（同一曲目与同一代号下忽略偏离目标超过 1.5s 的迟到旧进度，允许接近目标的新进度平滑推进，切歌/清空/重试/错误态立即解除保护）。
+  2. `src/renderer/src/components/PlayerBar.vue`：进度条拖动时左侧 `.player-time` 与滑块同步展示 `seekPreview ?? player.currentTime`。
+  3. `tests/unit/tauri-native-player.test.ts` 与 `tests/unit/player-store.test.ts`：补充原生 `seek` 迟到旧进度防闪回、接近目标平滑推进、切歌自动解护及拖动左侧时间预览断言。
+- 本地验证（Windows x64 / Node.js v22.19.0）：
+  - `npm run lint`（0 warning）、`npm run typecheck`、`npm test`（20 文件 / 115 项全部通过）、`npm run build`：全部通过。
+  - `git diff --check`：通过。
+- **未验证**：
+  - Windows 11 x64、macOS Intel x64、macOS arm64 打包实机拖动进度条与真实音频 seek 听音验收均**未执行**。

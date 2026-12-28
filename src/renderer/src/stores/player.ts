@@ -72,15 +72,40 @@ export const usePlayerStore = defineStore('player', () => {
 
   const nativeCanGoNext = ref(false)
   const VOLUME_SNAPSHOT_GUARD_MS = 250
+  const SEEK_SNAPSHOT_GUARD_MS = 600
+  const SEEK_SETTLE_TOLERANCE_SECONDS = 1.5
   let volumeSyncInFlight = false
   let queuedVolume: number | null = null
   let volumeGuardUntil = 0
+  let pendingSeekGuard: {
+    entryId: string | null
+    generationId: number
+    targetSeconds: number
+    until: number
+  } | null = null
 
   function applyNativeSnapshot(snapshot: NativePlayerSnapshot): void {
     if (snapshot.generationId < generationId.value) return
     nativeCanGoNext.value = snapshot.canGoNext
     state.value = snapshot.state
-    currentTime.value = snapshot.currentTime
+    let nextTime = snapshot.currentTime
+    if (pendingSeekGuard) {
+      const samePlayback =
+        snapshot.currentEntryId === pendingSeekGuard.entryId &&
+        snapshot.generationId === pendingSeekGuard.generationId &&
+        snapshot.state !== 'idle' &&
+        snapshot.state !== 'ended' &&
+        snapshot.state !== 'error'
+      if (!samePlayback || Date.now() >= pendingSeekGuard.until) {
+        pendingSeekGuard = null
+      } else if (
+        Math.abs(snapshot.currentTime - pendingSeekGuard.targetSeconds) >
+        SEEK_SETTLE_TOLERANCE_SECONDS
+      ) {
+        nextTime = currentTime.value
+      }
+    }
+    currentTime.value = nextTime
     duration.value = snapshot.duration
     if (!volumeSyncInFlight && Date.now() >= volumeGuardUntil) {
       volume.value = snapshot.volume
@@ -220,6 +245,7 @@ export const usePlayerStore = defineStore('player', () => {
     autoplay = true
   ): Promise<void> {
     if (nativePlayer) {
+      pendingSeekGuard = null
       applyMaybeNativeSnapshot(
         await nativePlayer.replaceQueue({ tracks, startIndex, scope, autoplay })
       )
@@ -250,6 +276,7 @@ export const usePlayerStore = defineStore('player', () => {
     restoredRepeatMode: RepeatMode
   ): Promise<void> {
     if (nativePlayer) {
+      pendingSeekGuard = null
       applyMaybeNativeSnapshot(
         await nativePlayer.restoreQueue({
           tracks,
@@ -340,6 +367,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function playQueueEntry(queueEntryId: string): Promise<void> {
     if (nativePlayer) {
+      pendingSeekGuard = null
       applyMaybeNativeSnapshot(await nativePlayer.playEntry(queueEntryId))
       return
     }
@@ -349,6 +377,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function next(): Promise<void> {
     if (nativePlayer) {
+      pendingSeekGuard = null
       applyMaybeNativeSnapshot(await nativePlayer.next())
       return
     }
@@ -358,6 +387,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function previous(): Promise<void> {
     if (nativePlayer) {
+      pendingSeekGuard = null
       applyMaybeNativeSnapshot(await nativePlayer.previous())
       return
     }
@@ -431,6 +461,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   function clearQueue(): void {
     if (nativePlayer) {
+      pendingSeekGuard = null
       void nativePlayer.clearQueue().then(applyMaybeNativeSnapshot)
       return
     }
@@ -463,7 +494,41 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function seek(seconds: number): Promise<void> {
     if (nativePlayer) {
-      applyMaybeNativeSnapshot(await nativePlayer.seek(seconds))
+      if (!Number.isFinite(seconds)) return
+      const entry = currentEntry.value
+      const maxDuration = Math.max(duration.value, entry?.track.duration ?? 0, 0)
+      const clampedTarget =
+        maxDuration > 0 ? Math.min(Math.max(0, seconds), maxDuration) : Math.max(0, seconds)
+      currentTime.value = clampedTarget
+      const seekEntryId = currentEntryId.value
+      const seekGeneration = generationId.value
+      pendingSeekGuard = {
+        entryId: seekEntryId,
+        generationId: seekGeneration,
+        targetSeconds: clampedTarget,
+        until: Date.now() + SEEK_SNAPSHOT_GUARD_MS
+      }
+      try {
+        const snapshot = await nativePlayer.seek(seconds)
+        if (snapshot) {
+          if (
+            pendingSeekGuard &&
+            snapshot.currentEntryId === seekEntryId &&
+            snapshot.generationId >= seekGeneration
+          ) {
+            pendingSeekGuard = {
+              entryId: snapshot.currentEntryId,
+              generationId: snapshot.generationId,
+              targetSeconds: snapshot.currentTime,
+              until: Date.now() + SEEK_SNAPSHOT_GUARD_MS
+            }
+          }
+          applyNativeSnapshot(snapshot)
+        }
+      } catch (error) {
+        pendingSeekGuard = null
+        throw error
+      }
       return
     }
     const entry = currentEntry.value
@@ -498,6 +563,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function retry(): Promise<void> {
     if (nativePlayer) {
+      pendingSeekGuard = null
       applyMaybeNativeSnapshot(await nativePlayer.retry())
       return
     }

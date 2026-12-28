@@ -81,7 +81,8 @@ const transientStateLabel = computed(() => {
   return ''
 })
 
-const progressModelValue = computed(() => [seekPreview.value ?? player.currentTime])
+const displayedCurrentTime = computed(() => seekPreview.value ?? player.currentTime)
+const progressModelValue = computed(() => [displayedCurrentTime.value])
 const volumeModelValue = computed(() => [player.volume])
 
 function normalizeSeekValue(value: number): number {
@@ -338,7 +339,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeQueueFromDocume
         </Button>
       </div>
       <div class="player-timeline">
-        <span class="player-time">{{ formatDuration(player.currentTime) }}</span>
+        <span class="player-time">{{ formatDuration(displayedCurrentTime) }}</span>
         <Slider
           class="player-progress-slider"
           :aria-label="t('播放进度')"

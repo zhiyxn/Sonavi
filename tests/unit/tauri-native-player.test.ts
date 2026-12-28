@@ -248,4 +248,108 @@ describe('usePlayerStore with Tauri nativePlayer backend', () => {
     expect(store.currentTime).toBe(12.2)
     expect(store.volume).toBe(0.8)
   })
+
+  it('guards against stale progress snapshots immediately after native seek while allowing settled progress', async () => {
+    const track1 = makeTrack('t1')
+    const track2 = makeTrack('t2')
+    const baseSnapshot: NativePlayerSnapshot = {
+      state: 'playing',
+      currentTime: 10,
+      duration: 210,
+      volume: 0.8,
+      errorMessage: '',
+      generationId: 2,
+      queue: [
+        {
+          queueEntryId: 'qe-1',
+          trackId: 't1',
+          scope: { sessionId: 'sess-1', serverId: 'https://srv', accountId: 'acc-1' },
+          track: track1
+        },
+        {
+          queueEntryId: 'qe-2',
+          trackId: 't2',
+          scope: { sessionId: 'sess-1', serverId: 'https://srv', accountId: 'acc-1' },
+          track: track2
+        }
+      ],
+      currentEntryId: 'qe-1',
+      playbackOrder: 'sequential',
+      repeatMode: 'off',
+      canGoNext: true,
+      playbackHistory: ['qe-1'],
+      scrobbleError: ''
+    }
+
+    const listenerHolder: { fn: ((snapshot: NativePlayerSnapshot) => void) | null } = { fn: null }
+    const seekResolver: { fn: ((snapshot: NativePlayerSnapshot) => void) | null } = { fn: null }
+    const nativePlayer: NativePlayerApi = {
+      getSnapshot: vi.fn().mockResolvedValue(baseSnapshot),
+      onSnapshot: vi.fn((listener) => {
+        listenerHolder.fn = listener
+        return () => {
+          listenerHolder.fn = null
+        }
+      }),
+      replaceQueue: vi.fn().mockResolvedValue(undefined),
+      restoreQueue: vi.fn().mockResolvedValue(undefined),
+      appendToQueue: vi.fn().mockResolvedValue(undefined),
+      playEntry: vi.fn().mockResolvedValue(undefined),
+      next: vi.fn().mockResolvedValue(undefined),
+      previous: vi.fn().mockResolvedValue(undefined),
+      removeEntry: vi.fn().mockResolvedValue(undefined),
+      moveEntry: vi.fn().mockResolvedValue(undefined),
+      clearQueue: vi.fn().mockResolvedValue(undefined),
+      toggle: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn().mockResolvedValue(undefined),
+      seek: vi.fn(
+        () =>
+          new Promise<NativePlayerSnapshot>((resolve) => {
+            seekResolver.fn = resolve
+          })
+      ),
+      retry: vi.fn().mockResolvedValue(undefined),
+      setVolume: vi.fn().mockResolvedValue(undefined),
+      toggleOrder: vi.fn().mockResolvedValue(undefined),
+      cycleRepeat: vi.fn().mockResolvedValue(undefined),
+      refreshQueueTracks: vi.fn().mockResolvedValue(true)
+    }
+
+    Object.defineProperty(window, 'sonavi', {
+      value: { nativePlayer },
+      configurable: true,
+      writable: true
+    })
+
+    const store = usePlayerStore()
+    await store.hydrated
+    expect(store.currentTime).toBe(10)
+
+    const seekPromise = store.seek(90)
+    expect(store.currentTime).toBe(90)
+
+    // Pre-seek progress tick arrives before seek IPC resolves
+    listenerHolder.fn?.({ ...baseSnapshot, currentTime: 10.4 })
+    expect(store.currentTime).toBe(90)
+
+    // Seek IPC resolves with target position
+    seekResolver.fn?.({ ...baseSnapshot, currentTime: 90 })
+    await seekPromise
+    expect(store.currentTime).toBe(90)
+
+    // Late-arriving pre-seek progress tick after seek IPC resolves must not snap thumb back
+    listenerHolder.fn?.({ ...baseSnapshot, currentTime: 10.6, state: 'buffering' })
+    expect(store.state).toBe('buffering')
+    expect(store.currentTime).toBe(90)
+
+    // Settled progress near target advances smoothly
+    listenerHolder.fn?.({ ...baseSnapshot, currentTime: 90.4, state: 'playing' })
+    expect(store.state).toBe('playing')
+    expect(store.currentTime).toBe(90.4)
+
+    // Switching to another track immediately clears the seek guard
+    listenerHolder.fn?.({ ...baseSnapshot, currentEntryId: 'qe-2', generationId: 3, currentTime: 0.2 })
+    expect(store.currentEntryId).toBe('qe-2')
+    expect(store.currentTime).toBe(0.2)
+  })
 })
